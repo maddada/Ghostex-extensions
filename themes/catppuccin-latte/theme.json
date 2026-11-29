@@ -1,0 +1,20 @@
+{
+  "lightThemePreset": "custom",
+  "customSidebarTitlebarLightBackgroundTintColor": "#eaecf3",
+  "customSidebarTitlebarLightBackgroundLightnessPercent": "84",
+  "themeSidebarContrast": "-24",
+  "themeWorkAreaContrast": "-24",
+  "terminalGhosttyLightTheme": "Ghostex Catppuccin Latte",
+  "terminalBackgroundMode": "theme",
+  "light.text": "#4c4f69",
+  "light.mutedText": "#6c6f85",
+  "light.accent": "#8839ef",
+  "light.focusRing": "#8839ef",
+  "light.link": "#1e66f5",
+  "light.success": "#40a02b",
+  "light.warning": "#df8e1d",
+  "light.danger": "#d20f39",
+  "light.userMessage": "base+4%",
+  "light.codeBlock": "base+3%",
+  "light.selection": "base+6%"
+}

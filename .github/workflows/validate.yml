@@ -19,6 +19,8 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - name: Validate manifests
         run: node tooling/validate.mjs
+      - name: Validate themes
+        run: node tooling/validate-themes.mjs
       - name: Verify reproducible distributions
         run: node tooling/verify-dist.mjs
       - name: Require version bumps for added permissions

@@ -1,0 +1,19 @@
+{
+  "$schema": "../../schemas/ghostex-theme.schema.json",
+  "name": "tokyo-night-day",
+  "kind": "theme",
+  "title": "Tokyo Night Day",
+  "description": "Tokyo Night for daylight: deep blue text on a pale grey-blue, with a matching terminal palette.",
+  "author": "Cagatay Ünlü",
+  "version": "1.0.0",
+  "categories": [
+    "themes"
+  ],
+  "credits": "Colours from the Tokyo Night project (folke/tokyonight.nvim, Apache-2.0).",
+  "theme": {
+    "mode": "light",
+    "settings": "theme.json",
+    "artwork": "art.webp",
+    "preview": "preview.webp"
+  }
+}

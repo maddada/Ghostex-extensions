@@ -1,0 +1,20 @@
+{
+  "darkThemePreset": "custom",
+  "customSidebarTitlebarBackgroundTintColor": "#171a24",
+  "customSidebarTitlebarBackgroundDarknessPercent": "85",
+  "themeSidebarContrast": "-24",
+  "themeWorkAreaContrast": "-24",
+  "terminalGhosttyTheme": "Ghostex Tokyo Night Storm",
+  "terminalBackgroundMode": "theme",
+  "dark.text": "#c0caf5",
+  "dark.mutedText": "#a9b1d6",
+  "dark.accent": "#7aa2f7",
+  "dark.focusRing": "#7aa2f7",
+  "dark.link": "#7dcfff",
+  "dark.success": "#9ece6a",
+  "dark.warning": "#e0af68",
+  "dark.danger": "#f7768e",
+  "dark.userMessage": "base+6%",
+  "dark.codeBlock": "base-10%",
+  "dark.selection": "base+8%"
+}

@@ -43,6 +43,44 @@ source belongs in `src/`; the self-contained runnable output belongs in
 `dist/`. A `server.url` extension ships no code, so it has neither `src/` nor
 `dist/` — only the manifest, icon, README, and changelog.
 
+## Community themes
+
+`themes/` holds the themes of Ghostex's Settings > Themes > Community themes, one
+kebab-case folder per theme:
+
+```text
+themes/<theme-id>/
+├── ghostex-theme.json   the name, author, description, mode and file names
+├── theme.json           the theme's settings, { "key": "value" }
+├── preview.webp         the picture on its card
+└── art.webp             the picture behind the window (optional)
+```
+
+A theme is settings and pictures only; nothing in its folder runs. It may set the
+colours, Colourfulness, terminal palette and background choices listed in
+`tooling/theme-settings.mjs`, for its own mode (a dark theme leaves light mode
+alone). Ghostex checks the same list again before it shows or applies a theme,
+and checks each picture against the hash in the catalog.
+
+- `schemas/ghostex-theme.schema.json` describes the manifest.
+- `tooling/validate-themes.mjs` checks every theme folder.
+- `themes/order.json` is the order the page shows them in.
+- `tooling/build-catalog.mjs` writes `catalog-themes.json` and the pictures into
+  the `store` release. It is a catalog of its own, so the extension stores never
+  see a theme.
+
+### Sharing a theme
+
+In Ghostex, save your look under Settings > Themes > Your themes, open its menu
+and choose **Submit to Community themes…** (or run `ghostex theme submit`). Ghostex
+opens a filled-in [Community theme issue](../../issues/new?template=community-theme.yml)
+here; paste a screenshot of your window into it and press Create. The screenshot
+is only for the review.
+
+Maintainers turn an accepted issue into a theme folder with
+`node tooling/theme-from-issue.mjs <issue number>`, add its picture, and merge.
+Merged themes show in Ghostex on its next catalog refresh, with no app update.
+
 ## Create an extension
 
 Use the scaffolder so the extension folder and manifest `name` are created with
