@@ -68,6 +68,10 @@ and the catalog holds up to 300 themes.
 
 - `schemas/ghostex-theme.schema.json` describes the manifest.
 - `tooling/validate-themes.mjs` checks every theme folder.
+- `tooling/ghostex-values.json` holds what only Ghostex knows (its terminal
+  palette names, its own artworks, each number's range and step), so a
+  misspelled palette is refused here; refresh it from a Ghostex checkout with
+  `node tooling/update-ghostex-values.mjs <path>` when Ghostex adds one.
 - `themes/order.json` is the order the page shows them in.
 - `tooling/build-catalog.mjs` writes `catalog-themes.json` and the pictures into
   the `store` release. It is a catalog of its own, so the extension stores never

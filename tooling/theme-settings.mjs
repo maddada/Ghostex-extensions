@@ -5,6 +5,12 @@
 // that one change together. A theme is colours and a few look choices: nothing here can name a
 // file, a font, a size or anything outside Settings > Themes.
 
+import { readFileSync } from 'node:fs';
+
+// What only Ghostex knows: its terminal palette names, its own artworks and each number's range
+// and step (tooling/ghostex-values.json, refreshed by tooling/update-ghostex-values.mjs).
+const GHOSTEX_VALUES = JSON.parse(readFileSync(new URL('./ghostex-values.json', import.meta.url), 'utf8'));
+
 /** Theme colours, set as `dark.<colour>` or `light.<colour>`. */
 export const THEME_COLOURS = [
   'border',
@@ -65,10 +71,10 @@ const choice = (...values) => ({ type: 'choice', values });
 const colour = { type: 'colour' };
 // The window colour of a Custom dark or light mode.
 const windowColour = { type: 'colour', notReserved: true };
-// A terminal palette is one of the names Settings > Themes lists; Ghostex checks it against its own list.
-const palette = { type: 'name', maxLength: 80 };
+// A terminal palette is one of the names Settings > Themes lists (GHOSTEX_VALUES.palettes).
+const palette = { type: 'palette' };
 // One of Ghostex's own artworks by id, or none. A theme's own artwork is its `artwork` file instead.
-const builtInArtwork = { type: 'name', maxLength: 40, pattern: /^[a-z0-9-]+$/ };
+const builtInArtwork = { type: 'artwork' };
 
 /** Settings a theme of either mode may set. */
 const SHARED = {
@@ -112,6 +118,28 @@ const LIGHT = {
   windowGlassWorkAreaTintLight: number(0, 100),
   terminalGhosttyLightTheme: palette,
 };
+
+/** The settings that are numbers: Ghostex's own range and step for each is in ghostex-values.json. */
+export const NUMBER_KEYS = Object.entries({ ...SHARED, ...DARK, ...LIGHT })
+  .filter(([, rule]) => rule.type === 'number')
+  .map(([key]) => key);
+
+// Whether `value` sits on Ghostex's own range and step for `key` (steps count from its minimum).
+function onGhostexStep(key, value) {
+  const range = GHOSTEX_VALUES.numbers[key] ?? {};
+  if (typeof range.min === 'number' && value < range.min) return false;
+  if (typeof range.max === 'number' && value > range.max) return false;
+  if (typeof range.step === 'number' && range.step > 0 && typeof range.min === 'number') {
+    const steps = (value - range.min) / range.step;
+    if (Math.abs(steps - Math.round(steps)) > 1e-9) return false;
+  }
+  return true;
+}
+
+function numberHint(key) {
+  const range = GHOSTEX_VALUES.numbers[key] ?? {};
+  return typeof range.step === 'number' ? `, in steps of ${range.step}` : '';
+}
 
 /** The most settings one theme may carry. */
 export const MAX_SETTINGS = 80;
@@ -210,8 +238,8 @@ export function validateThemeSettings(settings, mode) {
         break;
       case 'number': {
         const parsed = Number(text);
-        if (!DECIMAL.test(text) || parsed < rule.min || parsed > rule.max) {
-          errors.push(`${key}: "${value}" must be a number from ${rule.min} to ${rule.max}`);
+        if (!DECIMAL.test(text) || parsed < rule.min || parsed > rule.max || !onGhostexStep(key, parsed)) {
+          errors.push(`${key}: "${value}" must be a number from ${rule.min} to ${rule.max}${numberHint(key)}`);
         }
         break;
       }
@@ -221,9 +249,14 @@ export function validateThemeSettings(settings, mode) {
       case 'choice':
         if (!rule.values.includes(text)) errors.push(`${key}: "${value}" must be one of ${rule.values.join(', ')}`);
         break;
-      case 'name':
-        if (text === '' || text.length > rule.maxLength || (rule.pattern && !rule.pattern.test(text))) {
-          errors.push(`${key}: "${value}" is not a name Ghostex lists`);
+      case 'palette':
+        if (!GHOSTEX_VALUES.palettes[key]?.includes(text)) {
+          errors.push(`${key}: "${value}" is not a terminal palette Ghostex lists (Settings > Themes > Terminal colours shows the names)`);
+        }
+        break;
+      case 'artwork':
+        if (text !== 'none' && !GHOSTEX_VALUES.artworks.includes(text)) {
+          errors.push(`${key}: "${value}" is not one of Ghostex's own artworks (${GHOSTEX_VALUES.artworks.join(', ')}); a theme's own picture is its "artwork" file`);
         }
         break;
       default:

@@ -39,9 +39,11 @@ jobs:
           if ! gh release view store >/dev/null 2>&1; then
             gh release create store --target "$GITHUB_SHA" --title "Ghostex Extension Store" --notes "Rolling Ghostex extension catalog."
           fi
-          # New files go up first (replacing a file of the same name), and only then are the files
-          # this build no longer has removed, so no file a catalog names is ever missing in between.
-          gh release upload store dist-store/* --clobber
+          # Order matters, so that no catalog ever names a file that is not there: first the zips
+          # and pictures (replacing a file of the same name), then the catalogs that name them,
+          # and only then are the files this build no longer has removed.
+          find dist-store -maxdepth 1 -type f ! -name 'catalog*.json' -print0 | sort -z | xargs -0 gh release upload store --clobber
+          gh release upload store dist-store/catalog*.json --clobber
           release_id="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/store" --jq '.id')"
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100" --jq '.[] | "\(.id) \(.name)"' | while read -r asset_id asset_name; do
             if [ ! -f "dist-store/$asset_name" ]; then
