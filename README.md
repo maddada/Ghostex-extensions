@@ -62,6 +62,10 @@ colours, Colourfulness, terminal palette and background choices listed in
 alone). Ghostex checks the same list again before it shows or applies a theme,
 and checks each picture against the hash in the catalog.
 
+A value is plain text with nothing invisible in it, a card picture is at most
+128 KB and 1280 pixels a side, an artwork at most 2 MB and 4096 pixels a side,
+and the catalog holds up to 300 themes.
+
 - `schemas/ghostex-theme.schema.json` describes the manifest.
 - `tooling/validate-themes.mjs` checks every theme folder.
 - `themes/order.json` is the order the page shows them in.

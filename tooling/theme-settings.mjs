@@ -117,10 +117,36 @@ const LIGHT = {
 export const MAX_SETTINGS = 80;
 
 const HEX_COLOUR = /^#[0-9a-fA-F]{6}$/;
-// A theme colour: an opacity of the text colour (6%), a step off the window colour (base+4%,
-// base-10%, base+4%/80%), a colour (#7dd3fc, or #7dd3fc80 with its opacity), or default.
-const THEME_COLOUR_VALUE =
-  /^(default|\d{1,3}(\.\d+)?%|base[+-]\d{1,3}(\.\d+)?%(\/\d{1,3}(\.\d+)?%)?|#[0-9a-fA-F]{3}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8})$/;
+
+/** The longest value a theme may write for one setting. */
+export const MAX_VALUE_LENGTH = 80;
+
+// How both checks (this one and gxserver's community_rules.rs) read a value, so that what passes
+// here is never refused, or misread, there:
+// - printable ASCII only, exactly its trimmed form, 80 characters or fewer. An invisible character
+//   after "#fff" (a zero width U+FEFF) looks like a normal colour in a diff; JavaScript's trim()
+//   drops it and Rust's does not, so a value is never trimmed here, only refused.
+// - a number is a plain decimal: an optional minus, up to four digits with no leading zero, up to
+//   three decimals. Not everything Number() takes ("0x10", "1e2", "+5", ".5", " 5").
+// - a percentage is 0 to 100 with at most one decimal.
+const PLAIN_VALUE = /^[\x20-\x7e]*$/;
+const DECIMAL = /^-?(0|[1-9][0-9]{0,3})(\.[0-9]{1,3})?$/;
+const PERCENT = /^(0|[1-9][0-9]{0,2})(\.[0-9])?%$/;
+
+function isPercent(text) {
+  return PERCENT.test(text) && Number(text.slice(0, -1)) <= 100;
+}
+
+// A theme colour: default, an opacity of the text colour (6%), a step off the window colour
+// (base+4%, base-10%, base+4%/80%), or a colour (#rgb, #rrggbb, or #rrggbbaa with its opacity).
+function isThemeColourValue(text) {
+  if (text === 'default' || isPercent(text)) return true;
+  if (text.startsWith('#')) return /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(text);
+  if (!text.startsWith('base')) return false;
+  const [step, alpha, ...more] = text.slice(4).split('/');
+  if (more.length > 0 || !/^[+-]/.test(step)) return false;
+  return isPercent(step.slice(1)) && (alpha === undefined || isPercent(alpha));
+}
 
 /** The rule for `key` in a theme of `mode`, or a sentence saying why the key is refused. */
 function ruleFor(key, mode) {
@@ -164,10 +190,16 @@ export function validateThemeSettings(settings, mode) {
       errors.push(rule);
       continue;
     }
-    const text = value.trim();
+    if (!PLAIN_VALUE.test(value) || value !== value.trim() || value.length > MAX_VALUE_LENGTH) {
+      errors.push(
+        `${key}: ${JSON.stringify(value).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)} must be plain text with no space around it and no invisible or non-English characters, ${MAX_VALUE_LENGTH} characters or fewer`
+      );
+      continue;
+    }
+    const text = value;
     switch (rule.type) {
       case 'themeColour':
-        if (!THEME_COLOUR_VALUE.test(text)) errors.push(`${key}: "${value}" is not a theme colour value`);
+        if (!isThemeColourValue(text)) errors.push(`${key}: "${value}" is not a theme colour value`);
         break;
       case 'colour':
         if (!(rule.allowEmpty && text === '') && !HEX_COLOUR.test(text)) {
@@ -178,7 +210,7 @@ export function validateThemeSettings(settings, mode) {
         break;
       case 'number': {
         const parsed = Number(text);
-        if (text === '' || !Number.isFinite(parsed) || parsed < rule.min || parsed > rule.max) {
+        if (!DECIMAL.test(text) || parsed < rule.min || parsed > rule.max) {
           errors.push(`${key}: "${value}" must be a number from ${rule.min} to ${rule.max}`);
         }
         break;
@@ -190,7 +222,7 @@ export function validateThemeSettings(settings, mode) {
         if (!rule.values.includes(text)) errors.push(`${key}: "${value}" must be one of ${rule.values.join(', ')}`);
         break;
       case 'name':
-        if (text === '' || text.length > rule.maxLength || /[\u0000-\u001f]/.test(text) || (rule.pattern && !rule.pattern.test(text))) {
+        if (text === '' || text.length > rule.maxLength || (rule.pattern && !rule.pattern.test(text))) {
           errors.push(`${key}: "${value}" is not a name Ghostex lists`);
         }
         break;

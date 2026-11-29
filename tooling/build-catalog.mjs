@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { validateManifest } from './validate.mjs';
-import { themeDirectories, validateThemeFolder } from './validate-themes.mjs';
+import { crossThemeErrors, themeDirectories, validateThemeFolder } from './validate-themes.mjs';
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const extensionsRoot = join(repositoryRoot, 'extensions');
@@ -310,6 +310,8 @@ function buildThemesCatalog(mergeDate) {
     if (ids.has(theme.name)) throw new Error(`Two themes share the id ${theme.name}`);
     ids.add(theme.name);
   }
+  const across = crossThemeErrors(themes.map((theme) => ({ id: theme.name, title: theme.title })));
+  if (across.length > 0) throw new Error(across.join('\n'));
   const catalog = { schemaVersion: 1, publishedAt: mergeDate, themes };
   writeFileSync(join(outputRoot, 'catalog-themes.json'), `${JSON.stringify(catalog, null, 2)}\n`);
   return catalog;

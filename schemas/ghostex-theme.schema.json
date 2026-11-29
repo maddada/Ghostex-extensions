@@ -33,8 +33,8 @@
       "properties": {
         "mode": { "description": "The appearance the theme is for. A dark theme sets dark mode only, a light theme light mode only.", "enum": ["dark", "light"] },
         "settings": { "description": "The theme's settings file in this folder: { \"key\": \"value\" }, each as `ghostex theme set key=value` takes it.", "type": "string" },
-        "preview": { "description": "The picture on the card: a WebP, PNG or JPEG in this folder, 512 KB or smaller.", "type": "string" },
-        "artwork": { "description": "The picture behind the window, when the theme has its own: a WebP, PNG or JPEG in this folder, 4 MB or smaller.", "type": "string" }
+        "preview": { "description": "The picture on the card: a WebP, PNG or JPEG in this folder, whose name ends in .webp, .png, .jpg or .jpeg: 128 KB or smaller, at most 1280 pixels a side and 1 megapixel.", "type": "string" },
+        "artwork": { "description": "The picture behind the window, when the theme has its own: a WebP, PNG or JPEG in this folder, whose name ends in .webp, .png, .jpg or .jpeg: 2 MB or smaller, at most 4096 pixels a side and 12 megapixels.", "type": "string" }
       }
     }
   }
