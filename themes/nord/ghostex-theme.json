@@ -1,0 +1,19 @@
+{
+  "$schema": "../../schemas/ghostex-theme.schema.json",
+  "name": "nord",
+  "kind": "theme",
+  "title": "Nord",
+  "description": "An arctic palette: frost blues and snow whites on a polar night grey, with a matching terminal palette.",
+  "author": "Cagatay Ünlü",
+  "version": "1.0.0",
+  "categories": [
+    "themes"
+  ],
+  "credits": "Colours from the Nord project (MIT).",
+  "theme": {
+    "mode": "dark",
+    "settings": "theme.json",
+    "artwork": "art.webp",
+    "preview": "preview.webp"
+  }
+}

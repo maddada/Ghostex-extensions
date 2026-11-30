@@ -1,0 +1,20 @@
+{
+  "lightThemePreset": "custom",
+  "customSidebarTitlebarLightBackgroundTintColor": "#d7d8e0",
+  "customSidebarTitlebarLightBackgroundLightnessPercent": "84",
+  "themeSidebarContrast": "-24",
+  "themeWorkAreaContrast": "-24",
+  "terminalGhosttyLightTheme": "Ghostex Tokyo Night Day",
+  "terminalBackgroundMode": "theme",
+  "light.text": "#3760bf",
+  "light.mutedText": "#6172b0",
+  "light.accent": "#2e7de9",
+  "light.focusRing": "#2e7de9",
+  "light.link": "#007197",
+  "light.success": "#587539",
+  "light.warning": "#8c6c3e",
+  "light.danger": "#f52a65",
+  "light.userMessage": "base+4%",
+  "light.codeBlock": "base+3%",
+  "light.selection": "base+6%"
+}
