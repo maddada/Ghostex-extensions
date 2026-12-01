@@ -1,0 +1,17 @@
+{
+  "$schema": "../../schemas/ghostex-sidebar-panel.schema.json",
+  "schema": 1,
+  "blocks": [
+    {
+      "id": "prs",
+      "type": "empty",
+      "title": "Loading your pull requests…",
+      "icon": "loader"
+    },
+    {
+      "id": "actions",
+      "type": "buttons",
+      "items": [{ "title": "Refresh", "icon": "refresh", "action": { "extension": "refresh" } }]
+    }
+  ]
+}

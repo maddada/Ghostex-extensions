@@ -1,0 +1,618 @@
+// GitHub Pull Requests, a Ghostex sidebar extension. Lists the open pull requests of each Ghostex
+// project's GitHub repository, and the ones elsewhere waiting on your review, with their check
+// status, and lets you merge, approve or re-run them. Every GitHub call goes through the GitHub
+// CLI (`gh`) and its existing login; this process never sees or stores a token. Ghostex starts it
+// with GHOSTEX_API_URL and GHOSTEX_API_TOKEN, which reach this extension's own API and nothing else.
+import { execFile } from "node:child_process";
+import { createServer } from "node:http";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+// Ghostex may start us without the shell's PATH; Homebrew installs gh in one of these.
+const PATH = `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH ?? ""}`;
+// owner/name as GitHub allows them: an owner has no dots, and a name is never "." or "..".
+const REPO = /^[A-Za-z0-9_-]{1,100}\/(?!\.\.?$)[A-Za-z0-9_.-]{1,100}$/;
+const OID = /^[0-9a-f]{40}$/;
+const REFRESH_MS = 60_000;
+// The sidebar and the side panel each keep their own copy of the panel; write both.
+export const PANEL_ROUTES = ["panel", "panel?surface=sidePanel"];
+
+const PR_FIELDS = `
+  ... on PullRequest {
+    number title url isDraft mergeable mergeStateStatus baseRefName reviewDecision headRefOid
+    repository { nameWithOwner }
+    viewerLatestReview { state }
+    commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { pageInfo { hasNextPage } nodes {
+      __typename
+      ... on CheckRun { name status conclusion detailsUrl checkSuite { createdAt workflowRun { workflow { id } } } }
+      ... on StatusContext { context state targetUrl }
+    } } } } } }
+  }`;
+// shortcut: 50 repos, 50 PRs per repo and 100 checks per PR; the panel says when it hit a limit.
+export const MAX_REPOS = 50;
+const PAGE = 50;
+const REVIEW_SEARCH = "is:pr is:open archived:false review-requested:@me";
+
+/** One GraphQL query for every repo's open PRs plus the PRs waiting on your review. */
+export function buildQuery(repos) {
+  const perRepo = repos.map(({ repo }, i) => {
+    const [owner, name] = repo.split("/");
+    return `r${i}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) {
+      pullRequests(states: OPEN, first: ${PAGE}, orderBy: { field: UPDATED_AT, direction: DESC }) { pageInfo { hasNextPage } nodes { ${PR_FIELDS} } }
+    }`;
+  });
+  return `query($review: String!) {
+    review: search(query: $review, type: ISSUE, first: ${PAGE}) { pageInfo { hasNextPage } nodes { ${PR_FIELDS} } }
+    ${perRepo.join("\n")}
+  }`;
+}
+
+/** Runs gh and returns its stdout; a failure carries gh's own message and whatever it printed. */
+export async function gh(args) {
+  try {
+    const { stdout } = await run("gh", args, {
+      env: { ...process.env, PATH, GH_PROMPT_DISABLED: "1" },
+      timeout: 60_000,
+      maxBuffer: 32 * 1024 * 1024,
+    });
+    return stdout;
+  } catch (error) {
+    if (error.code === "ENOENT") throw new Error("The GitHub CLI (gh) is not installed.");
+    throw Object.assign(new Error((error.stderr || error.message || "gh failed").trim()), { stdout: error.stdout });
+  }
+}
+
+/** "owner/repo" from a GitHub remote URL (https or ssh), or null for anything else. */
+export function repoFromRemote(url) {
+  const match =
+    /^(?:https:\/\/(?:[^@/]+@)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(
+      url.trim(),
+    );
+  return match ? `${match[1]}/${match[2]}` : null;
+}
+
+/** The origin remote of a project folder, or null. The URL may hold credentials: never log it. */
+async function originOf(path) {
+  try {
+    const { stdout } = await run("git", ["-C", path, "remote", "get-url", "origin"], { env: { ...process.env, PATH }, timeout: 10_000 });
+    return stdout;
+  } catch {
+    return null;
+  }
+}
+
+/** Each GitHub repo among your Ghostex projects, once, named after its first project. */
+export async function projectRepos(projects, remoteOf = originOf) {
+  const repos = new Map();
+  for (const project of projects) {
+    const url = project.path ? await remoteOf(project.path) : null;
+    const repo = url ? repoFromRemote(url) : null;
+    if (repo && !repos.has(repo)) repos.set(repo, project.title || repo.split("/")[1]);
+  }
+  return [...repos].map(([repo, title]) => ({ repo, title }));
+}
+
+/**
+ * Folds CheckRuns and StatusContexts into counts. A re-run replaces the earlier run of the same
+ * check in the same workflow. "action" is a run waiting on a person (an environment approval);
+ * it counts as pending, never as a failure.
+ */
+export function summarize(rollup) {
+  const counts = { pass: 0, fail: 0, pending: 0, skipped: 0 };
+  const list = [];
+  for (const c of rollup) {
+    const workflow = c.checkSuite?.workflowRun?.workflow?.id;
+    const createdAt = c.checkSuite?.createdAt;
+    const superseded =
+      workflow && c.name && createdAt &&
+      rollup.some(
+        (other) =>
+          other.name === c.name &&
+          other.checkSuite?.workflowRun?.workflow?.id === workflow &&
+          Date.parse(other.checkSuite?.createdAt ?? "") > Date.parse(createdAt),
+      );
+    if (superseded) continue;
+    const outcome = c.conclusion ?? c.state ?? "";
+    let state;
+    if (c.status === "WAITING" || outcome === "ACTION_REQUIRED") state = "action";
+    else if (c.status && c.status !== "COMPLETED") state = "pending";
+    else if (outcome === "SUCCESS" || outcome === "NEUTRAL") state = "pass";
+    else if (outcome === "SKIPPED") state = "skipped";
+    else if (["PENDING", "EXPECTED", ""].includes(outcome)) state = "pending";
+    else state = "fail";
+    counts[state === "action" ? "pending" : state]++;
+    list.push({ name: c.name ?? c.context ?? "check", state, url: c.detailsUrl || c.targetUrl || null });
+  }
+  let checks;
+  if (list.length === 0) checks = "none";
+  else if (counts.fail > 0) checks = "fail";
+  else if (counts.pending > 0) checks = "pending";
+  else if (counts.pass > 0) checks = "pass";
+  else checks = "skipped";
+  return { counts, checks, list };
+}
+
+/** Why the PR cannot be merged from here, or null when it can. */
+export function blocker({ draft, mergeable, mergeState, checks, list = [] }) {
+  if (draft) return "It is a draft.";
+  if (checks === "fail") return "Checks are failing.";
+  const expected = list.filter((c) => c.expected).map((c) => c.name);
+  if (expected.length > 0) return clip(`Required checks never reported: ${expected.join(", ")}.`);
+  if (checks === "pending") return "Checks are still running.";
+  if (mergeable === "CONFLICTING") return "It has merge conflicts.";
+  if (mergeable !== "MERGEABLE") return "GitHub is still working out whether it can merge.";
+  // mergeable only rules out conflicts; mergeStateStatus applies the branch's rules too.
+  if (mergeState === "BLOCKED") return "The branch's rules block it: a required review or check is missing.";
+  if (mergeState === "BEHIND") return "It is behind its base branch.";
+  return null;
+}
+
+/**
+ * The PR with the required checks that never reported added as expected (pending): GitHub waits
+ * for them, so a PR whose every reported check passed can still be blocked.
+ */
+export function withRequired(pr, required) {
+  const missing = required.filter((name) => !pr.list.some((c) => c.name === name));
+  if (missing.length === 0) return pr;
+  const list = [...pr.list, ...missing.map((name) => ({ name, state: "pending", url: null, expected: true }))];
+  const counts = { ...pr.counts, expected: missing.length };
+  const checks = pr.checks === "fail" ? "fail" : "pending";
+  const next = { ...pr, list, counts, checks };
+  return { ...next, blocker: blocker(next) };
+}
+
+const requiredCache = new Map();
+const REQUIRED_TTL_MS = 10 * 60_000;
+
+/** The status checks a branch's rulesets require, cached for ten minutes; [] when unreadable. */
+export async function requiredChecks(repo, base, runGh = gh, cache = requiredCache) {
+  const key = `${repo}@${base}`;
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < REQUIRED_TTL_MS) return hit.names;
+  try {
+    const rules = JSON.parse(await runGh(["api", `repos/${repo}/rules/branches/${encodeURIComponent(base)}`]));
+    const names = rules
+      .filter((rule) => rule.type === "required_status_checks")
+      .flatMap((rule) => rule.parameters?.required_status_checks ?? [])
+      .map((check) => check.context)
+      .filter((name) => typeof name === "string");
+    cache.set(key, { names, at: Date.now() });
+    return names;
+  } catch {
+    // No access to read them: show what GitHub reported (the PR stays blocked), and ask again
+    // next time instead of caching the failure.
+    return [];
+  }
+}
+
+/** "4 passed · 1 failed"; "N passed" is left out when nothing passed but something was skipped. */
+export function checksLabel({ checks, counts }) {
+  if (checks === "none") return "No checks";
+  const parts = [];
+  if (counts.pass > 0 || counts.skipped === 0) parts.push(`${counts.pass} passed`);
+  if (counts.fail > 0) parts.push(`${counts.fail} failed`);
+  if (counts.pending > 0) parts.push(`${counts.pending} running`);
+  if (counts.expected > 0) parts.push(`${counts.expected} expected`);
+  if (counts.skipped > 0) parts.push(`${counts.skipped} skipped`);
+  return parts.join(" · ");
+}
+
+/** One search result as the PR this extension works with. */
+export function toPr(node) {
+  const contexts = node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts;
+  const rollup = contexts?.nodes ?? [];
+  const pr = {
+    repo: node.repository.nameWithOwner,
+    number: node.number,
+    title: node.title,
+    url: node.url,
+    draft: node.isDraft,
+    mergeable: node.mergeable,
+    mergeState: node.mergeStateStatus ?? null,
+    base: node.baseRefName,
+    review: node.reviewDecision ?? null,
+    head: node.headRefOid,
+    moreChecks: Boolean(contexts?.pageInfo?.hasNextPage),
+    myReview: node.viewerLatestReview?.state ?? null,
+    ...summarize(rollup),
+  };
+  pr.blocker = blocker(pr);
+  return pr;
+}
+
+/**
+ * Each repo's open PRs, and the PRs outside those repos waiting on your review. A repo GitHub
+ * can't read (deleted, renamed, no access) lands in `problems` instead of failing the rest.
+ */
+export async function fetchPrs(allRepos, runGh = gh, cache = requiredCache) {
+  const repos = allRepos.slice(0, MAX_REPOS);
+  const args = ["api", "graphql", "-f", `query=${buildQuery(repos)}`, "-f", `review=${REVIEW_SEARCH}`];
+  let raw;
+  try {
+    raw = await runGh(args);
+  } catch (error) {
+    // gh exits 1 when any part of the query failed, but still prints the parts that worked.
+    if (!error.stdout) throw error;
+    raw = error.stdout;
+  }
+  const { data, errors = [] } = JSON.parse(raw);
+  if (!data) throw new Error(errors[0]?.message ?? "GitHub returned no data.");
+  // Search can return issues too; they have no repository field in this selection.
+  const prs = (nodes) => (nodes ?? []).filter((node) => node?.repository).map(toPr);
+  // Only a blocked PR can be waiting on a required check that never reported. A PR with more
+  // checks than one page holds is left as GitHub reported it: a check past the page isn't missing.
+  const addRequiredChecks = (nodes) =>
+    Promise.all(
+      prs(nodes).map(async (pr) =>
+        pr.mergeState === "BLOCKED" && pr.base && !pr.moreChecks
+          ? withRequired(pr, await requiredChecks(pr.repo, pr.base, runGh, cache))
+          : pr,
+      ),
+    );
+  const problems = errors.map((error) => error.message);
+  const requested = await addRequiredChecks(data.review?.nodes);
+  const requestedKeys = new Set(requested.map(keyOf));
+  if (data.review?.pageInfo?.hasNextPage) problems.push(`Showing the first ${PAGE} pull requests waiting on your review.`);
+  const groups = await Promise.all(
+    repos.map(async ({ repo, title }, i) => {
+      const list = data[`r${i}`]?.pullRequests;
+      if (list?.pageInfo?.hasNextPage) problems.push(`Showing the ${PAGE} most recently updated open pull requests of ${repo}.`);
+      const prs = await addRequiredChecks(list?.nodes);
+      return { repo, title, prs: prs.map((pr) => ({ ...pr, requested: requestedKeys.has(keyOf(pr)) })) };
+    }),
+  );
+  if (allRepos.length > MAX_REPOS) problems.push(`Showing the first ${MAX_REPOS} of your ${allRepos.length} GitHub repositories.`);
+  const shown = new Set(groups.flatMap((group) => group.prs.map(keyOf)));
+  const review = requested
+    .filter((pr) => !shown.has(keyOf(pr)))
+    .map((pr) => ({ ...pr, requested: true }))
+    .sort((a, b) => a.repo.localeCompare(b.repo) || b.number - a.number);
+  return { groups, review, problems };
+}
+
+/** Every PR fetchPrs found, in panel order. */
+export const allPrs = ({ groups, review }) => [...groups.flatMap((group) => group.prs), ...review];
+
+const clip = (text, max = 200) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+const DOT = { pass: "green", fail: "red", pending: "yellow", skipped: "gray", none: "gray" };
+const CHECK_DOT = { pass: "green", fail: "red", pending: "yellow", action: "blue", skipped: "gray" };
+const CHECK_ORDER = { fail: 0, action: 1, pending: 2, pass: 3, skipped: 4 };
+export function keyOf(pr) {
+  return `${pr.repo}#${pr.number}`;
+}
+
+/** What you can do with a PR right now: [title, icon, extension action name], in button order. */
+export function actionsFor(pr) {
+  const actions = [];
+  if (!pr.blocker) actions.push(["Merge (squash)…", "git-merge", "merge"]);
+  if (pr.requested && pr.myReview !== "APPROVED") actions.push(["Approve…", "check", "approve"]);
+  if (pr.checks === "fail") actions.push(["Re-run failed checks", "refresh", "rerun"]);
+  return actions;
+}
+
+/** A panel row for one PR: a tap expands it; right-click opens the same actions as a menu. */
+export function rowFor(pr, open = false) {
+  const target = { repo: pr.repo, number: pr.number, head: pr.head };
+  const menu = [{ title: "Open on GitHub", icon: "external-link", action: { openUrl: pr.url } }];
+  for (const [title, icon, name] of actionsFor(pr)) {
+    menu.push({ title, icon, action: { extension: { name, data: target } } });
+  }
+  let badge = null;
+  if (pr.draft) badge = "Draft";
+  else if (pr.mergeable === "CONFLICTING") badge = "Conflicts";
+  else if (pr.review === "CHANGES_REQUESTED") badge = "Changes requested";
+  else if (pr.mergeState === "BLOCKED") badge = "Blocked";
+  else if (pr.review === "APPROVED") badge = "Approved";
+  return {
+    dot: DOT[pr.checks],
+    title: clip(`#${pr.number} ${pr.title}`),
+    subtitle: clip(`${pr.repo} · ${checksLabel(pr)}`),
+    ...(badge && { badge }),
+    trailing: open ? "▾" : "▸",
+    action: { extension: { name: "toggle", data: { repo: pr.repo, number: pr.number } } },
+    menu,
+  };
+}
+
+/** How long a merge or approve confirmation waits for you before it goes away. */
+export const PENDING_MS = 2 * 60 * 1000;
+
+/** Confirm and Cancel, in place of a PR's buttons, while a merge or approval of it waits for you. */
+function confirmBlock(pr, pending) {
+  const merge = pending.kind === "merge";
+  const verb = merge ? "Squash-merge" : "Approve";
+  return {
+    id: "detail-confirm",
+    type: "buttons",
+    title: clip(merge ? `Squash-merge #${pr.number} into its base branch?` : `Approve #${pr.number}?`),
+    items: [
+      {
+        title: verb,
+        icon: merge ? "git-merge" : "check",
+        style: "primary",
+        action: { extension: { name: "confirm", data: { kind: pending.kind, repo: pr.repo, number: pr.number, head: pr.head } } },
+      },
+      { title: "Cancel", icon: "x", action: { extension: "cancel" } },
+    ],
+  };
+}
+
+/** The blocks under an expanded PR: its checks, worst first, then what you can do. */
+export function detailBlocks(pr, pending = null) {
+  const target = { repo: pr.repo, number: pr.number, head: pr.head };
+  const checks = [...pr.list].sort((a, b) => CHECK_ORDER[a.state] - CHECK_ORDER[b.state]).slice(0, 200);
+  const blocks = [];
+  if (checks.length > 0) {
+    blocks.push({
+      id: "detail-checks",
+      type: "rows",
+      show: 6,
+      items: checks.map((c) => ({
+        dot: CHECK_DOT[c.state],
+        title: clip(c.name),
+        trailing: c.expected ? "expected" : c.state === "action" ? "needs approval" : c.state,
+        ...(c.url?.startsWith("https://") && { action: { openUrl: c.url } }),
+      })),
+    });
+  }
+  if (pending && keyOf(pending) === keyOf(pr)) {
+    blocks.push(confirmBlock(pr, pending));
+    return blocks;
+  }
+  const buttons = actionsFor(pr).map(([title, icon, name], index) => ({
+    title,
+    icon,
+    ...(index === 0 && { style: "primary" }),
+    action: { extension: { name, data: target } },
+  }));
+  buttons.push({ title: "Open on GitHub", icon: "external-link", action: { openUrl: pr.url } });
+  blocks.push({
+    id: "detail-actions",
+    type: "buttons",
+    ...(pr.blocker && { title: clip(`Can't merge yet: ${pr.blocker}`) }),
+    items: buttons,
+  });
+  return blocks;
+}
+
+/** One list of PRs; an expanded PR splits it so its details sit right under its row. */
+function groupBlocks(id, title, prs, open, pending) {
+  const at = prs.findIndex((pr) => keyOf(pr) === open);
+  const rows = (list) => list.map((pr) => rowFor(pr, keyOf(pr) === open));
+  if (at === -1) return [{ id, type: "rows", title, show: 8, items: rows(prs) }];
+  const blocks = [{ id, type: "rows", title, items: rows(prs.slice(0, at + 1)) }, ...detailBlocks(prs[at], pending)];
+  if (at + 1 < prs.length) blocks.push({ id: `${id}-more`, type: "rows", items: rows(prs.slice(at + 1)) });
+  return blocks;
+}
+
+/** The whole panel document for the current state. */
+export function buildPanel({ groups = [], review = [], problems = [], loaded, error, notice, pending, open = null }) {
+  const blocks = [];
+  if (notice) blocks.push({ id: "notice", type: "text", text: clip(notice, 4000) });
+  const withPrs = groups.filter((group) => group.prs.length > 0);
+  if (error) {
+    blocks.push({ id: "prs", type: "empty", title: "Can't read your pull requests", subtitle: clip(error), icon: "alert-triangle", action: { extension: "refresh" } });
+  } else if (!loaded) {
+    blocks.push({ id: "prs", type: "empty", title: "Loading your pull requests…", icon: "loader" });
+  } else if (withPrs.length === 0 && review.length === 0) {
+    const subtitle = groups.length === 0
+      ? "None of your Ghostex projects has a GitHub remote named origin."
+      : `Checked ${groups.length} GitHub repo${groups.length === 1 ? "" : "s"} from your projects.`;
+    blocks.push({ id: "prs", type: "empty", title: "No open pull requests", subtitle, icon: "git-pull-request" });
+  } else {
+    // One block per project's repo; ids stay stable while the project list does.
+    groups.forEach((group, i) => {
+      if (group.prs.length > 0) blocks.push(...groupBlocks(`repo-${i}`, clip(group.title), group.prs, open, pending));
+    });
+    if (review.length > 0) blocks.push(...groupBlocks("review", "Waiting on your review", review, open, pending));
+  }
+  if (!error && problems.length > 0) {
+    blocks.push({ id: "problems", type: "text", text: clip(`Couldn't read: ${problems.join(" ")}`, 4000) });
+  }
+  blocks.push({ id: "actions", type: "buttons", items: [{ title: "Refresh", icon: "refresh", action: { extension: "refresh" } }] });
+  return { schema: 1, blocks };
+}
+
+/** A tap's target, checked: the data in a panel action comes from the client, so trust none of it. */
+export function parseTarget(data) {
+  const { repo, number, head } = data ?? {};
+  if (typeof repo !== "string" || !REPO.test(repo)) return null;
+  if (!Number.isInteger(number) || number < 1) return null;
+  if (typeof head !== "string" || !OID.test(head)) return null;
+  return { repo, number, head };
+}
+
+/**
+ * Whether a Confirm tap is for the merge or approval waiting for you. The panel may be stale, or
+ * open on two surfaces, so a Confirm must name the same PR, commit and action as `pending`.
+ */
+export function confirms(pending, data) {
+  const target = parseTarget(data);
+  return Boolean(
+    pending && target && data.kind === pending.kind &&
+      target.repo === pending.repo && target.number === pending.number && target.head === pending.head,
+  );
+}
+
+/** Conclusions of a GitHub Actions run whose failed jobs `gh run rerun --failed` re-runs. */
+const RERUNNABLE = new Set(["failure", "cancelled", "timed_out", "startup_failure"]);
+
+/**
+ * Merges, approves or re-runs a target after checking it again against fresh data from GitHub:
+ * it must still be in your lists, on the same commit you saw, and (for a merge) free of blockers.
+ * Returns the message to show.
+ */
+export async function carryOut(pending, repos, runGh = gh) {
+  const name = keyOf(pending);
+  const pr = allPrs(await fetchPrs(repos, runGh)).find((p) => keyOf(p) === name);
+  if (!pr) throw new Error(`${name} is no longer in your lists.`);
+  if (pr.head !== pending.head) throw new Error(`${name} has new commits since you chose it. Check it again.`);
+  if (pending.kind === "merge") {
+    if (pr.blocker) throw new Error(`${name} can't be merged: ${pr.blocker}`);
+    await runGh(["pr", "merge", String(pr.number), "-R", pr.repo, "--squash", "--match-head-commit", pr.head]);
+    return `Merged ${name}, or added it to the merge queue.`;
+  }
+  if (pending.kind === "rerun") {
+    const runs = JSON.parse(
+      await runGh(["run", "list", "-R", pr.repo, "--commit", pr.head, "--limit", "100", "--json", "databaseId,conclusion"]),
+    ).filter((r) => RERUNNABLE.has(r.conclusion));
+    if (runs.length === 0) throw new Error(`${name} has no failed GitHub Actions runs to re-run; its failing checks come from another service.`);
+    for (const { databaseId } of runs) await runGh(["run", "rerun", String(databaseId), "-R", pr.repo, "--failed"]);
+    return `Re-running ${runs.length} failed workflow run${runs.length === 1 ? "" : "s"} on ${name}.`;
+  }
+  if (!pr.requested) throw new Error(`${name} is not waiting on your review.`);
+  if (pr.myReview === "APPROVED") throw new Error(`You already approved ${name}.`);
+  // Pin the approval to the commit you confirmed, in case someone pushes in the meantime.
+  await runGh(["api", "--method", "POST", `repos/${pr.repo}/pulls/${pr.number}/reviews`, "-f", "event=APPROVE", "-f", `commit_id=${pr.head}`]);
+  return `Approved ${name}.`;
+}
+
+function start(port) {
+  const api = `${process.env.GHOSTEX_API_URL}/api/ext/v1`;
+  const headers = { authorization: `Bearer ${process.env.GHOSTEX_API_TOKEN}`, "content-type": "application/json" };
+  const state = { repos: [], groups: [], review: [], problems: [], loaded: false, error: null, notice: null, pending: null, open: null };
+  let refreshing = null;
+
+  async function call(method, route, body) {
+    const response = await fetch(`${api}/${route}`, { method, headers, body: body && JSON.stringify(body) });
+    const answer = await response.json();
+    if (!answer.ok) throw new Error(`${method} ${route}: ${answer.message}`);
+    return answer;
+  }
+
+  async function publish() {
+    const document = buildPanel(state);
+    await Promise.all(
+      PANEL_ROUTES.map(async (route) => {
+        await call("PUT", route, { document }).catch((error) => console.error(error.message));
+      }),
+    );
+  }
+
+  function refresh() {
+    refreshing ??= (async () => {
+      try {
+        const { projects } = await call("GET", "projects");
+        state.repos = await projectRepos(projects);
+        Object.assign(state, await fetchPrs(state.repos), { loaded: true, error: null });
+      } catch (error) {
+        state.error = error.message;
+      }
+      await publish();
+    })().finally(() => (refreshing = null));
+    return refreshing;
+  }
+
+  let pendingTimer = null;
+  function clearPending() {
+    clearTimeout(pendingTimer);
+    pendingTimer = null;
+    state.pending = null;
+  }
+
+  /** Shows `working`, carries the action out, then shows how it went and reads GitHub again. */
+  async function act(target, working) {
+    state.notice = working;
+    await publish();
+    try {
+      state.notice = await carryOut(target, state.repos);
+    } catch (error) {
+      state.notice = error.message;
+    }
+    return refresh();
+  }
+
+  async function onAction({ name, data }) {
+    if (name === "refresh") return refresh();
+    if (name === "toggle") {
+      const key = keyOf({ repo: data?.repo, number: data?.number });
+      const known = allPrs(state).some((pr) => keyOf(pr) === key);
+      state.open = known && state.open !== key ? key : null;
+      // A confirmation only lives under its own expanded PR.
+      if (state.pending && keyOf(state.pending) !== state.open) clearPending();
+      return publish();
+    }
+    if (name === "rerun") {
+      const target = parseTarget(data);
+      if (!target) return;
+      return act({ kind: "rerun", ...target }, `Re-running failed checks on ${keyOf(target)}…`);
+    }
+    if (name === "merge" || name === "approve") {
+      const target = parseTarget(data);
+      clearPending();
+      // Only ask about a PR this panel shows; carryOut checks it against GitHub again anyway.
+      const shown = target && allPrs(state).some((pr) => keyOf(pr) === keyOf(target));
+      if (!shown) {
+        state.notice = "That pull request isn't in your lists any more.";
+        return publish();
+      }
+      state.notice = null;
+      state.pending = { kind: name, ...target };
+      // Open the PR, so the confirmation shows under it (a right-click menu tap may not have).
+      state.open = keyOf(target);
+      pendingTimer = setTimeout(() => {
+        clearPending();
+        publish();
+      }, PENDING_MS);
+      return publish();
+    }
+    if (name === "cancel") {
+      clearPending();
+      return publish();
+    }
+    if (name === "confirm") {
+      const pending = state.pending;
+      clearPending();
+      if (!confirms(pending, data)) {
+        state.notice = "That confirmation was out of date, so nothing happened. Tap the action again.";
+        return publish();
+      }
+      return act(pending, `Working on ${keyOf(pending)}…`);
+    }
+  }
+
+  async function followEvents() {
+    const response = await fetch(`${api}/events`, { headers });
+    if (!response.ok || !response.body) throw new Error(`GET events: HTTP ${response.status}`);
+    const decoder = new TextDecoder();
+    let buffer = "";
+    for await (const chunk of response.body) {
+      buffer += decoder.decode(chunk, { stream: true });
+      let end;
+      while ((end = buffer.indexOf("\n\n")) !== -1) {
+        const line = buffer.slice(0, end).split("\n").find((l) => l.startsWith("data: "));
+        buffer = buffer.slice(end + 2);
+        if (!line) continue;
+        let event;
+        try {
+          event = JSON.parse(line.slice(6));
+        } catch {
+          console.error("Skipped an event that wasn't JSON.");
+          continue;
+        }
+        if (event.type === "panelAction") await onAction(event).catch((error) => console.error(error.message));
+        if (event.type === "projectsChanged") refresh();
+      }
+    }
+  }
+
+  createServer((request, response) => {
+    response.writeHead(request.url === "/health" ? 200 : 404).end();
+  }).listen(port, "127.0.0.1", () => {
+    refresh();
+    setInterval(refresh, REFRESH_MS);
+    // Reconnect when gxserver restarts.
+    const follow = () =>
+      followEvents()
+        .catch((error) => console.error(error.message))
+        .finally(() => setTimeout(follow, 2000));
+    follow();
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const port = Number.parseInt(process.argv[2] ?? "", 10);
+  if (!Number.isInteger(port) || port < 1) throw new Error("Ghostex must supply a valid {port} argument");
+  start(port);
+}
