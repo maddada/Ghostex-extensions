@@ -55,6 +55,11 @@
   #runPanel { max-height: 45vh; display: flex; flex-direction: column; border-top: 1px solid var(--line); background: var(--bar); }
   #runPanel.tall { height: 45vh; }
   #runPanel[hidden] { display: none; }
+  #runBar { display: flex; align-items: center; gap: 8px; padding: 4px 12px; border-bottom: 1px solid var(--line); min-width: 0; }
+  #runPanel.collapsed #runBar { border-bottom: 0; }
+  #runPanel.collapsed > :not(#runBar) { display: none; }
+  #runBarStatus { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
+  #runCollapse { padding: 2px 8px; font-size: 12px; flex-shrink: 0; }
   #runPanel .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 12px; min-width: 0; }
   #runPanel .row + .row { border-top: 1px solid var(--line); }
   #runPanel input { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; min-width: 0; }
@@ -616,6 +621,8 @@ function editShortcut(e) {
 function attachInput(el) {
   let down = false;
   el.addEventListener("pointerdown", (e) => {
+    // Cancel the left click's default focus change, or it blurs #ime right after this and keys go nowhere.
+    if (e.button === 0) e.preventDefault();
     $("ime").focus({ preventScroll: true });
     if (e.button === 2) return !ios() && ACTIONS.back(); // right click = back on Android, like scrcpy
     if (e.button !== 0) return;
@@ -670,6 +677,16 @@ function attachInput(el) {
   };
   ime.addEventListener("focus", () => canvas?.parentElement?.classList.add("typing"));
   ime.addEventListener("blur", () => canvas?.parentElement?.classList.remove("typing"));
+  // Clicking anywhere in the pane that is not one of its own text fields keeps the device the keyboard
+  // target, so keys work after a click on the header, the stage or a button, not only on the screen.
+  document.addEventListener("pointerdown", (e) => {
+    if (!current || e.button !== 0) return;
+    if (e.target.closest?.("input, textarea, select, [contenteditable=''], [contenteditable='true']")) return;
+    // The click's default focus change happens after this event: take the keyboard back when it is done.
+    setTimeout(() => {
+      if (current && document.activeElement !== ime) ime.focus({ preventScroll: true });
+    }, 0);
+  }, true);
   ime.addEventListener("keydown", (e) => {
     if (!current || e.isComposing || e.keyCode === 229) return; // the input method owns this key
     if (e.metaKey) {

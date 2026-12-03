@@ -407,16 +407,17 @@ const server = createServer(async (request, response) => {
     if (url.pathname === "/run/projects") {
       await mkdir(DATA_DIR, { recursive: true });
       const recents = await recentProjects(DATA_DIR);
+      const candidate = url.searchParams.get("path") || process.env.GHOSTEX_PROJECT_PATH || "";
       let suggested = null;
-      if (process.env.GHOSTEX_PROJECT_PATH) {
+      if (candidate) {
         try {
-          const p = await detectProject(process.env.GHOSTEX_PROJECT_PATH);
+          const p = await detectProject(candidate);
           suggested = p.path;
         } catch {
           suggested = null;
         }
       }
-      return json(response, 200, { recents, suggested });
+      return json(response, 200, { recents, suggested, current: candidate || null });
     }
     if (url.pathname === "/run/variants" && request.method === "POST") {
       await mkdir(DATA_DIR, { recursive: true });

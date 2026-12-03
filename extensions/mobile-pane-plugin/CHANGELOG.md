@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.5] - {PR_MERGE_DATE}
+
+- **Run** panel: opens the current session's project automatically and follows it when the project changes, with a **Change** button to pick a custom folder (folders that aren't Flutter or Android projects fall back to the folder field with a short note).
+- **Run** panel: added a **Hide** / **Show** button at its top edge so the device mirror gets full height while a project runs; the run and its log keep going while hidden, and the choice is remembered.
+- Mac keyboard input now reaches the device after clicking anywhere in the pane (header, buttons, or screen), while the pane's own text fields still keep their keys.
+
 ## [0.9.4] - {PR_MERGE_DATE}
 
 - Agent `install` and `launch` open the Mobile Pane view beside the agent's chat by themselves (Ghostex 12.3 or newer), so the user sees the phone without the skill having to ask. The `mobile-pane` skill now says so, and tells agents to run apps through these actions instead of `adb install` or `flutter run`.

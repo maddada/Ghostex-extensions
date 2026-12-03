@@ -29,6 +29,37 @@ async function postJson(path, body) {
 const splitArgs = (value) => (text(value).trim() ? text(value).trim().split(/\s+/) : []);
 const joinArgs = (args) => (Array.isArray(args) ? args.join(" ") : "");
 
+// Ghostex injects window.ghostex from its load-end handler, after module scripts run.
+const BRIDGE_GRACE_MS = 1500;
+const BRIDGE_POLL_MS = 25;
+const BRIDGE_HARD_CAP_MS = 6000;
+
+function waitForBridge() {
+  if (window.ghostex?.__bridgeVersion === 1) return Promise.resolve(window.ghostex);
+  return new Promise((resolve) => {
+    let timer = null;
+    let deadline = Date.now() + BRIDGE_HARD_CAP_MS;
+    const settle = (bridge) => {
+      if (timer !== null) clearTimeout(timer);
+      window.removeEventListener("load", startGrace);
+      resolve(bridge);
+    };
+    const look = () => {
+      const bridge = window.ghostex?.__bridgeVersion === 1 ? window.ghostex : null;
+      if (bridge || Date.now() >= deadline) return settle(bridge);
+      timer = setTimeout(look, BRIDGE_POLL_MS);
+    };
+    function startGrace() {
+      deadline = Math.min(deadline, Date.now() + BRIDGE_GRACE_MS);
+    }
+    if (document.readyState === "complete") startGrace();
+    else window.addEventListener("load", startGrace, { once: true });
+    look();
+  });
+}
+
+const readContextPath = (ctx) => text(ctx?.project?.path).trim() || null;
+
 export function initRun({ getTarget }) {
   const $ = (id) => document.getElementById(id);
   const panel = $("runPanel");
@@ -42,6 +73,14 @@ export function initRun({ getTarget }) {
   let recents = [];
   let suggestedPath = null;
   let recentsLoaded = false;
+  let contextPath = null;
+  let bridgePromise = null;
+  let bridgeSubscribed = false;
+  let autoOpening = false;
+  let editingPath = false;
+  let rememberedPath = null;
+  try { rememberedPath = text(sessionStorage.getItem("mobile-pane.customProject")).trim() || null; } catch {}
+  let pickedByHand = Boolean(rememberedPath);
 
   let job = null; // Run state's job
   let lastJobId = null;
@@ -50,6 +89,8 @@ export function initRun({ getTarget }) {
   let pollInFlight = false;
   let openToken = 0;
   let opening = false;
+  let collapsed = false;
+  try { collapsed = localStorage.getItem("mobile-pane.runCollapsed") === "1"; } catch {}
   const refreshedInstallJobs = new Set(); // install jobs whose project has been re-read
 
   const isActive = (j) => Boolean(j) && ACTIVE_PHASES.has(j.phase);
@@ -61,6 +102,12 @@ export function initRun({ getTarget }) {
 
   // ---- skeleton ----------------------------------------------------------------
   panel.setAttribute("aria-label", "Run a project");
+
+  const barStatus = Object.assign(document.createElement("span"), { id: "runBarStatus" });
+  const collapseButton = Object.assign(document.createElement("button"), { id: "runCollapse", type: "button" });
+  const bar = document.createElement("div");
+  bar.id = "runBar";
+  bar.append(barStatus, collapseButton);
 
   const pathInput = document.createElement("input");
   pathInput.id = "runPath";
@@ -77,11 +124,14 @@ export function initRun({ getTarget }) {
   const refreshButton = Object.assign(document.createElement("button"), {
     id: "runRefresh", textContent: "↻", title: "Read the variants again", hidden: true, "aria-label": "Refresh variants",
   });
+  const changeButton = Object.assign(document.createElement("button"), {
+    id: "runChange", textContent: "Change", title: "Open a different project folder", hidden: true,
+  });
 
   const projectLabel = Object.assign(document.createElement("span"), { id: "runProject", className: "meta", hidden: true });
   const projectInfo = document.createElement("span");
   projectInfo.className = "projectInfo";
-  projectInfo.append(projectLabel, refreshButton);
+  projectInfo.append(projectLabel, refreshButton, changeButton);
 
   const pathRow = document.createElement("div");
   pathRow.className = "row";
@@ -112,7 +162,7 @@ export function initRun({ getTarget }) {
   log.setAttribute("aria-label", "Run output");
   log.setAttribute("tabindex", "0");
 
-  panel.replaceChildren(pathRow, note, error, options, actions, log);
+  panel.replaceChildren(bar, pathRow, note, error, options, actions, log);
 
   // ---- helpers -----------------------------------------------------------------
   let noteText = "";
@@ -153,15 +203,18 @@ export function initRun({ getTarget }) {
     datalist.replaceChildren(...items);
   }
 
-  async function loadRecents() {
+  async function loadRecents(candidatePath = contextPath) {
     try {
-      const data = await getJson("/run/projects");
+      const query = candidatePath ? `?path=${encodeURIComponent(candidatePath)}` : "";
+      const data = await getJson(`/run/projects${query}`);
       recents = Array.isArray(data.recents) ? data.recents : [];
       suggestedPath = typeof data.suggested === "string" ? data.suggested : null;
       recentsLoaded = true;
       renderRecents();
+      return data;
     } catch (cause) {
       if (!recentsLoaded && !panel.hidden) showError(errorText(cause));
+      return null;
     }
   }
 
@@ -297,9 +350,15 @@ export function initRun({ getTarget }) {
   }
 
   function renderProject() {
+    const showInput = !project || editingPath;
+    pathInput.hidden = !showInput;
+    openButton.hidden = !showInput;
     projectInfo.hidden = !project;
     projectLabel.hidden = !project;
     refreshButton.hidden = !project;
+    changeButton.hidden = !project;
+    changeButton.textContent = editingPath ? "Cancel" : "Change";
+    changeButton.title = editingPath ? "Keep the current project" : "Open a different project folder";
     const type = project?.type === "flutter" ? "Flutter" : "Android (Gradle)";
     const sdk = project?.type === "flutter" && project.flutterSdk?.pinned ? ` ${project.flutterSdk.pinned}` : "";
     projectLabel.textContent = project ? `${project.name} · ${type}${sdk}` : "";
@@ -311,7 +370,21 @@ export function initRun({ getTarget }) {
   // A flex drawer with only max-height stays content-sized; give the log real room once there is
   // output (or a job starting up), and keep the empty picker compact.
   function syncHeight() {
-    panel.classList.toggle("tall", isActive(job) || log.childElementCount > 0);
+    panel.classList.toggle("tall", !collapsed && (isActive(job) || log.childElementCount > 0));
+  }
+
+  function setCollapsed(value, { persist = true } = {}) {
+    collapsed = Boolean(value);
+    panel.classList.toggle("collapsed", collapsed);
+    collapseButton.setAttribute("aria-expanded", String(!collapsed));
+    collapseButton.setAttribute("aria-label", collapsed ? "Show run panel" : "Hide run panel");
+    collapseButton.title = collapsed ? "Expand run panel" : "Collapse run panel (keeps running)";
+    collapseButton.textContent = collapsed ? "▴ Show" : "▾ Hide";
+    if (persist) {
+      try { localStorage.setItem("mobile-pane.runCollapsed", collapsed ? "1" : "0"); } catch {}
+    }
+    syncHeight();
+    if (!collapsed && log.childElementCount > 0) log.scrollTop = log.scrollHeight;
   }
 
   function renderControls() {
@@ -345,8 +418,12 @@ export function initRun({ getTarget }) {
       installButton.disabled = isActive(job);
     }
 
-    phase.textContent = job ? (job.error ? `${job.phase} · ${job.error}` : job.phase) : project ? "Ready" : "";
-    device.textContent = job?.kind === "install" ? "on this Mac" : job ? `on ${deviceLabel(job.serial)}` : target ? `on ${target.label}` : "";
+    const phaseText = job ? (job.error ? `${job.phase} · ${job.error}` : job.phase) : project ? "Ready" : "";
+    const deviceText = job?.kind === "install" ? "on this Mac" : job ? `on ${deviceLabel(job.serial)}` : target ? `on ${target.label}` : "";
+    phase.textContent = phaseText;
+    device.textContent = deviceText;
+    const summary = [project?.name, phaseText, deviceText].filter(Boolean).join(" · ");
+    barStatus.textContent = summary || "Run";
   }
 
   // ---- log ---------------------------------------------------------------------
@@ -431,7 +508,7 @@ export function initRun({ getTarget }) {
   }
 
   // ---- project open / refresh --------------------------------------------------
-  async function openProject(value, { refresh = false, silent = false, preferred = null } = {}) {
+  async function openProject(value, { refresh = false, silent = false, preferred = null, byHand = false } = {}) {
     const path = text(value).trim();
     if (!path) return showError("Type a project folder first.");
     const token = ++openToken;
@@ -448,11 +525,16 @@ export function initRun({ getTarget }) {
       const previousPath = project?.path ?? null;
       project = data.project ?? null;
       variants = data.variants ?? null;
+      if (byHand && project?.path) {
+        pickedByHand = true;
+        try { sessionStorage.setItem("mobile-pane.customProject", project.path); } catch {}
+      }
+      editingPath = false;
       // Another project's build output would be misleading under this one; keep the server buffer.
       if (previousPath && project?.path !== previousPath) clearLogView();
       renderProject();
       renderOptions(preferred);
-      if (!silent) loadRecents();
+      if (!silent) loadRecents(contextPath);
     } catch (cause) {
       if (token !== openToken) return;
       showError(errorText(cause)); // keep a project and a running job already on screen
@@ -461,6 +543,49 @@ export function initRun({ getTarget }) {
         setOpening(false);
         setNote("");
       }
+    }
+  }
+
+  async function autoOpenForPath(candidatePath) {
+    const data = await loadRecents(candidatePath);
+    if (!data || pickedByHand || opening) return;
+    if (!project) {
+      if (data.suggested) await openProject(data.suggested);
+      else if (data.current) setNote("Current project is not a Flutter or Android project.");
+    } else if (!isActive(job) && data.suggested && data.suggested !== project.path) {
+      await openProject(data.suggested);
+    }
+  }
+
+  async function autoOpenCurrent() {
+    if (autoOpening) return;
+    autoOpening = true;
+    try {
+      if (!bridgePromise) bridgePromise = waitForBridge();
+      const bridge = await bridgePromise;
+      if (bridge && !bridgeSubscribed) {
+        bridgeSubscribed = true;
+        bridge.onContextChange?.((ctx) => {
+          const nextPath = readContextPath(ctx);
+          contextPath = nextPath;
+          if (pickedByHand || isActive(job)) return;
+          if (nextPath && nextPath === project?.path) return;
+          if (panel.hidden) {
+            project = null;
+            variants = null;
+            renderProject();
+            renderOptions();
+            return;
+          }
+          autoOpenForPath(nextPath);
+        });
+      }
+      if (bridge?.context) {
+        contextPath = readContextPath(await bridge.context().catch(() => null));
+      }
+      await autoOpenForPath(contextPath);
+    } finally {
+      autoOpening = false;
     }
   }
 
@@ -550,7 +675,19 @@ export function initRun({ getTarget }) {
     if (value) {
       renderControls();
       startPolling();
-      if (!recentsLoaded) loadRecents();
+      if (!project && !opening) {
+        if (rememberedPath) {
+          const path = rememberedPath;
+          rememberedPath = null;
+          openProject(path, { byHand: true });
+        } else if (!pickedByHand) {
+          autoOpenCurrent();
+        } else if (!recentsLoaded) {
+          loadRecents(contextPath);
+        }
+      } else if (!recentsLoaded) {
+        loadRecents(contextPath);
+      }
     } else if (!isActive(job)) {
       stopPolling();
     }
@@ -560,12 +697,23 @@ export function initRun({ getTarget }) {
   try { open = localStorage.getItem("mobile-pane.run") === "open"; } catch {}
 
   toggle.addEventListener("click", () => setOpen(panel.hidden));
-  openButton.addEventListener("click", () => openProject(pathInput.value));
+  collapseButton.addEventListener("click", () => setCollapsed(!collapsed));
+  openButton.addEventListener("click", () => openProject(pathInput.value, { byHand: true }));
   refreshButton.addEventListener("click", () => openProject(project?.path ?? pathInput.value, { refresh: true }));
+  changeButton.addEventListener("click", () => {
+    editingPath = !editingPath;
+    if (!editingPath) clearError();
+    renderProject();
+    if (editingPath) {
+      pathInput.value = project?.path ?? "";
+      pathInput.focus();
+      pathInput.select();
+    }
+  });
   pathInput.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
       event.preventDefault();
-      openProject(pathInput.value);
+      openProject(pathInput.value, { byHand: true });
     }
   });
   runButton.addEventListener("click", startRun);
@@ -576,6 +724,7 @@ export function initRun({ getTarget }) {
   clearButton.addEventListener("click", clearLogView);
 
   // A project typed into the field (or picked from the datalist) still needs Open.
+  setCollapsed(collapsed, { persist: false });
   setOpen(open, { persist: false });
   renderProject();
   renderControls();
