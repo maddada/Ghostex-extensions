@@ -93,7 +93,8 @@ export function repoFromRemote(url) {
     /^(?:https:\/\/(?:[^@/]+@)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(
       url.trim(),
     );
-  return match ? `${match[1]}/${match[2]}` : null;
+  const repo = match ? `${match[1]}/${match[2]}` : null;
+  return repo && REPO.test(repo) ? repo : null;
 }
 
 /** The origin remote of a project folder, or null. The URL may hold credentials: never log it. */
@@ -125,10 +126,10 @@ const FAILED = new Set(["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "STARTUP_F
 /**
  * Folds CheckRuns and StatusContexts into counts. A re-run replaces the earlier run of the same
  * check in the same workflow. "action" is a run waiting on a person (an environment approval);
- * it counts as pending, never as a failure.
+ * it keeps the PR pending, never failed, and is counted apart from running checks.
  */
 export function summarize(rollup) {
-  const counts = { pass: 0, fail: 0, pending: 0, skipped: 0 };
+  const counts = { pass: 0, fail: 0, pending: 0, action: 0, skipped: 0 };
   const list = [];
   for (const c of rollup) {
     const workflow = c.checkSuite?.workflowRun?.workflow?.id;
@@ -151,14 +152,14 @@ export function summarize(rollup) {
     else if (FAILED.has(outcome)) state = "fail";
     // PENDING, EXPECTED, and any result GitHub adds later: not a pass, but not a failure to re-run.
     else state = "pending";
-    counts[state === "action" ? "pending" : state]++;
+    counts[state]++;
     const run = c.checkSuite?.workflowRun?.databaseId ?? null; // the Actions run behind a check, if any
     list.push({ name: c.name ?? c.context ?? "check", state, url: c.detailsUrl || c.targetUrl || null, run });
   }
   let checks;
   if (list.length === 0) checks = "none";
   else if (counts.fail > 0) checks = "fail";
-  else if (counts.pending > 0) checks = "pending";
+  else if (counts.pending > 0 || counts.action > 0) checks = "pending";
   else if (counts.pass > 0) checks = "pass";
   else checks = "skipped";
   return { counts, checks, list };
@@ -170,7 +171,9 @@ export function blocker({ draft, mergeable, mergeState, checks, list = [] }) {
   if (checks === "fail") return "Checks are failing.";
   const expected = list.filter((c) => c.expected).map((c) => c.name);
   if (expected.length > 0) return clip(`Required checks never reported: ${expected.join(", ")}.`);
-  if (checks === "pending") return "Checks are still running.";
+  if (checks === "pending") {
+    return list.some((c) => c.state === "pending") ? "Checks are still running." : "A check is waiting for someone's approval.";
+  }
   if (mergeable === "CONFLICTING") return "It has merge conflicts.";
   if (mergeable !== "MERGEABLE") return "GitHub is still working out whether it can merge.";
   // mergeable only rules out conflicts; mergeStateStatus applies the branch's rules too.
@@ -249,6 +252,7 @@ export function checksLabel({ checks, counts }) {
   if (counts.pass > 0 || counts.skipped === 0) parts.push(`${counts.pass} passed`);
   if (counts.fail > 0) parts.push(`${counts.fail} failed`);
   if (counts.pending > 0) parts.push(`${counts.pending} running`);
+  if (counts.action > 0) parts.push(`${counts.action} awaiting approval`);
   if (counts.expected > 0) parts.push(`${counts.expected} expected`);
   if (counts.skipped > 0) parts.push(`${counts.skipped} skipped`);
   return parts.join(" · ");

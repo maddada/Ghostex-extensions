@@ -92,7 +92,7 @@ test("summarize counts states and lets a re-run replace the earlier run", () => 
     { __typename: "CheckRun", name: "deploy", status: "WAITING" },
     { __typename: "StatusContext", context: "legacy", state: "FAILURE" },
   ]);
-  assert.deepEqual(result.counts, { pass: 1, fail: 1, pending: 1, skipped: 1 });
+  assert.deepEqual(result.counts, { pass: 1, fail: 1, pending: 0, action: 1, skipped: 1 });
   assert.equal(result.checks, "fail");
   assert.equal(result.list.find((c) => c.name === "deploy").state, "action");
 });
@@ -502,5 +502,18 @@ test("one batch of repos failing doesn't lose the others", async () => {
   const { groups, problems } = await fetchPrs(repos, gh, new Map());
   assert.equal(groups.length, 7);
   assert.ok(problems.some((problem) => problem.includes("HTTP 502")));
+});
+
+test("a check waiting on someone's approval reads as awaiting approval, not running", () => {
+  const pr = toPr(node({ commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [run("ci", "SUCCESS"), { __typename: "CheckRun", name: "deploy", status: "WAITING" }] } } } }] } }));
+  assert.equal(pr.checks, "pending");
+  assert.equal(checksLabel(pr), "1 passed · 1 awaiting approval");
+  assert.equal(pr.blocker, "A check is waiting for someone's approval.");
+});
+
+test("repoFromRemote takes only names GitHub allows", () => {
+  assert.equal(repoFromRemote("https://github.com/acme.corp/app.git"), null);
+  assert.equal(repoFromRemote("git@github.com:acme/..git"), null);
+  assert.equal(repoFromRemote("git@github.com:acme/my.app.git"), "acme/my.app");
 });
 
