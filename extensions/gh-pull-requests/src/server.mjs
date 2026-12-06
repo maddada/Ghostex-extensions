@@ -405,30 +405,44 @@ function groupBlocks(id, title, prs, open, pending) {
 const PANEL_MAX_BYTES = 64 * 1024;
 const fits = (doc) => Buffer.byteLength(JSON.stringify(doc)) <= PANEL_MAX_BYTES;
 
+/** The largest n in [low, high] for which ok(n) holds; low when none does. */
+function largest(low, high, ok) {
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (ok(mid)) low = mid;
+    else high = mid - 1;
+  }
+  return low;
+}
+
 /**
- * The whole panel document for the current state, with fewer PRs per list when all of them
- * would go over Ghostex's size limit. The PR you expanded always stays.
+ * The whole panel document for the current state, with fewer PRs when all of them would go
+ * over Ghostex's size limit: the same number from each list if at least one each fits, else as
+ * many as fit in panel order. The PR you expanded always stays.
  */
 export function buildPanel(state) {
   const whole = renderPanel(state);
   if (fits(whole)) return whole;
-  const cut = (prs, keep) => prs.filter((pr, i) => i < keep || keyOf(pr) === state.open);
-  const trimmed = (keep) =>
-    renderPanel({
-      ...state,
-      groups: (state.groups ?? []).map((group) => ({ ...group, prs: cut(group.prs, keep) })),
-      review: cut(state.review ?? [], keep),
-      problems: [...(state.problems ?? []), `Showing the first ${keep} pull requests of each project, to fit the panel.`],
-    });
-  // The largest number of PRs per list that fits.
-  let low = 0;
-  let high = PAGE;
-  while (low < high) {
-    const mid = Math.ceil((low + high) / 2);
-    if (fits(trimmed(mid))) low = mid;
-    else high = mid - 1;
-  }
-  return trimmed(low);
+  const groups = state.groups ?? [];
+  const review = state.review ?? [];
+  const all = groups.reduce((n, group) => n + group.prs.length, review.length);
+  const trimmed = (perList, total = Infinity) => {
+    let left = total;
+    const cut = (prs) =>
+      prs.filter((pr, i) => {
+        if (keyOf(pr) === state.open) return true;
+        if (i >= perList || left <= 0) return false;
+        left--;
+        return true;
+      });
+    const kept = groups.map((group) => ({ ...group, prs: cut(group.prs) }));
+    const keptReview = cut(review);
+    const shown = kept.reduce((n, group) => n + group.prs.length, keptReview.length);
+    const note = `Showing ${shown} of ${all} pull requests, to fit the panel.`;
+    return renderPanel({ ...state, groups: kept, review: keptReview, problems: [...(state.problems ?? []), note] });
+  };
+  if (fits(trimmed(1))) return trimmed(largest(1, PAGE, (perList) => fits(trimmed(perList))));
+  return trimmed(1, largest(0, all, (total) => fits(trimmed(1, total))));
 }
 
 function renderPanel({ groups = [], review = [], problems = [], loaded, error, notice, pending, open = null }) {

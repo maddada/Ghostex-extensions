@@ -90,7 +90,8 @@ pull request with more than 100 checks takes its dot, and whether it can merge, 
 overall result for all of them.
 
 Ghostex shows a panel of up to 64 KiB. When every pull request wouldn't fit, the panel shows
-fewer from each project, always keeping the one you expanded, and says so.
+the same smaller number from each project, or, when not even one each fits, as many as fit in
+order. It always keeps the one you expanded, and says how many it shows.
 
 It lists required checks that never reported ("expected") only from the base branch's
 rulesets. Checks required by classic branch protection aren't read, so a pull request they

@@ -327,7 +327,7 @@ test("buildPanel stays under Ghostex's 64 KiB panel limit and says what it left 
   const doc = buildPanel({ groups, loaded: true, open });
   assert.ok(new TextEncoder().encode(JSON.stringify(doc)).length <= 64 * 1024);
   const text = JSON.stringify(doc);
-  assert.match(text, /Showing the first \d+ pull requests of each project/);
+  assert.match(text, /Showing \d+ of 150 pull requests, to fit the panel/);
   // The PR you expanded stays, with its details.
   assert.ok(doc.blocks.some((block) => block.id === "detail-actions"));
   assert.match(text, /#50 /);
@@ -367,5 +367,19 @@ test("requiredChecks asks GitHub once for a branch, however many PRs ask at the 
   const failing = new Map();
   await requiredChecks("o/x", "main", async () => { throw new Error("404"); }, failing);
   assert.equal(failing.size, 0);
+});
+
+test("buildPanel keeps as many PRs as fit when not even one per project does", () => {
+  const groups = Array.from({ length: 50 }, (_, g) => {
+    const repo = `${"o".repeat(39)}/${"r".repeat(97)}${String(g).padStart(2, "0")}`;
+    const pr = toPr(node({ title: "t".repeat(190), url: `https://github.com/${repo}/pull/7`, repository: { nameWithOwner: repo } }));
+    return { repo, title: "p".repeat(190), prs: [{ ...pr, requested: true }] };
+  });
+  const doc = buildPanel({ groups, loaded: true });
+  const text = JSON.stringify(doc);
+  assert.ok(new TextEncoder().encode(text).length <= 64 * 1024);
+  assert.doesNotMatch(text, /No open pull requests/);
+  const shown = Number(text.match(/Showing (\d+) of 50 pull requests/)[1]);
+  assert.ok(shown > 0 && shown < 50);
 });
 
