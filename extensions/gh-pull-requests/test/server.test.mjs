@@ -466,3 +466,41 @@ test("Re-run is offered only when a failing check has an Actions run it can re-r
   assert.ok(!rerun(pastFirstPage));
 });
 
+test("fetchPrs asks GitHub about 5 repos per call, so no answer outgrows gh's output cap", async () => {
+  const repos = Array.from({ length: 12 }, (_, i) => ({ repo: `o/r${i}`, title: `P${i}` }));
+  const calls = [];
+  const gh = async (args) => {
+    const query = args.find((arg) => arg.startsWith("query="));
+    const review = args.some((arg) => arg.startsWith("review="));
+    const names = [...query.matchAll(/(r\d+): repository\(owner: "o", name: "(r\d+)"\)/g)];
+    calls.push({ review, aliases: names.map((m) => m[1]) });
+    const data = review ? { review: { nodes: [] } } : {};
+    for (const [, alias, name] of names) {
+      data[alias] = { nameWithOwner: `o/${name}`, pullRequests: { nodes: [node({ repository: { nameWithOwner: `o/${name}` } })] } };
+    }
+    return JSON.stringify({ data });
+  };
+  const { groups, problems } = await fetchPrs(repos, gh, new Map());
+  // The batches run in parallel: put them back in order before comparing.
+  calls.sort((a, b) => Number(a.aliases[0].slice(1)) - Number(b.aliases[0].slice(1)));
+  assert.deepEqual(calls.map((call) => call.aliases.length), [5, 5, 2]);
+  assert.deepEqual(calls.map((call) => call.review), [true, false, false]);
+  assert.deepEqual(calls.flatMap((call) => call.aliases), repos.map((_, i) => `r${i}`));
+  assert.equal(groups.length, 12);
+  assert.ok(groups.every((group, i) => group.repo === `o/r${i}` && group.prs.length === 1));
+  assert.deepEqual(problems, []);
+});
+
+test("one batch of repos failing doesn't lose the others", async () => {
+  const repos = Array.from({ length: 7 }, (_, i) => ({ repo: `o/r${i}`, title: `P${i}` }));
+  const gh = async (args) => {
+    if (!args.some((arg) => arg.startsWith("review="))) throw new Error("HTTP 502");
+    const data = { review: { nodes: [] } };
+    for (let i = 0; i < 5; i++) data[`r${i}`] = { pullRequests: { nodes: [] } };
+    return JSON.stringify({ data });
+  };
+  const { groups, problems } = await fetchPrs(repos, gh, new Map());
+  assert.equal(groups.length, 7);
+  assert.ok(problems.some((problem) => problem.includes("HTTP 502")));
+});
+

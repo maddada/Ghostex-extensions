@@ -34,20 +34,40 @@ export const MAX_REPOS = 50;
 const PAGE = 50;
 const REVIEW_SEARCH = "is:pr is:open archived:false review-requested:@me sort:updated-desc";
 
-/** One GraphQL query for every repo's open PRs plus the PRs waiting on your review. */
-export function buildQuery(repos) {
+/** Repos per GraphQL query: 50 repos at once can answer with more than gh's 32 MiB output cap. */
+const BATCH = 5;
+
+/**
+ * One GraphQL query for some repos' open PRs (aliased r<start>, r<start+1>, …), with the PRs
+ * waiting on your review when `review` is set.
+ */
+export function buildQuery(repos, start = 0, review = true) {
   const perRepo = repos.map(({ repo }, i) => {
     const [owner, name] = repo.split("/");
-    return `r${i}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) {
+    return `r${start + i}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) {
       nameWithOwner
       pullRequests(states: OPEN, first: ${PAGE}, orderBy: { field: UPDATED_AT, direction: DESC }) { pageInfo { hasNextPage } nodes { ${PR_FIELDS} } }
     }`;
   });
+  if (!review) return `query {\n    ${perRepo.join("\n")}\n  }`;
   return `query($review: String!) {
     review: search(query: $review, type: ISSUE, first: ${PAGE}) { pageInfo { hasNextPage } nodes { ${PR_FIELDS} } }
     ${perRepo.join("\n")}
   }`;
 }
+
+/** Runs a GraphQL query through gh; gh exits 1 when part of it failed but still prints the rest. */
+async function graphql(query, extra, runGh) {
+  let raw;
+  try {
+    raw = await runGh(["api", "graphql", "-f", `query=${query}`, ...extra]);
+  } catch (error) {
+    if (!error.stdout) throw error;
+    raw = error.stdout;
+  }
+  return JSON.parse(raw);
+}
+const querySlot = limit(4);
 
 /** Runs gh and returns its stdout; a failure carries gh's own message and whatever it printed. */
 export async function gh(args) {
@@ -61,6 +81,8 @@ export async function gh(args) {
     return stdout;
   } catch (error) {
     if (error.code === "ENOENT") throw new Error("The GitHub CLI (gh) is not installed.");
+    // Its stdout is cut off mid-JSON then: don't hand it on as a partial answer.
+    if (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") throw new Error("GitHub's answer was too big to read (over 32 MiB).");
     throw Object.assign(new Error((error.stderr || error.message || "gh failed").trim()), { stdout: error.stdout });
   }
 }
@@ -270,17 +292,18 @@ export function toPr(node) {
  */
 export async function fetchPrs(allRepos, runGh = gh, cache = requiredCache) {
   const repos = allRepos.slice(0, MAX_REPOS);
-  const args = ["api", "graphql", "-f", `query=${buildQuery(repos)}`, "-f", `review=${REVIEW_SEARCH}`];
-  let raw;
-  try {
-    raw = await runGh(args);
-  } catch (error) {
-    // gh exits 1 when any part of the query failed, but still prints the parts that worked.
-    if (!error.stdout) throw error;
-    raw = error.stdout;
+  // The first query also asks for your review requests; the rest of the repos go 5 at a time, so
+  // no answer outgrows gh's output cap. A later batch failing costs only its own repos.
+  const ask = (start, review) =>
+    graphql(buildQuery(repos.slice(start, start + BATCH), start, review), review ? ["-f", `review=${REVIEW_SEARCH}`] : [], runGh);
+  const later = [];
+  for (let start = BATCH; start < repos.length; start += BATCH) {
+    later.push(querySlot(() => ask(start, false)).catch((error) => ({ errors: [{ message: error.message }] })));
   }
-  const { data, errors = [] } = JSON.parse(raw);
-  if (!data) throw new Error(errors[0]?.message ?? "GitHub returned no data.");
+  const answers = await Promise.all([ask(0, true), ...later]);
+  const data = Object.assign({}, ...answers.map((answer) => answer.data ?? {}));
+  const errors = answers.flatMap((answer) => answer.errors ?? []);
+  if (!answers[0].data) throw new Error(errors[0]?.message ?? "GitHub returned no data.");
   // Search can return issues too; they have no repository field in this selection.
   const prs = (nodes) => (nodes ?? []).filter((node) => node?.repository).map(toPr);
   // Only a blocked PR can be waiting on a required check that never reported. A PR with more
