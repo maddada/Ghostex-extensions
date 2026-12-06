@@ -433,3 +433,23 @@ test("Confirm carries the commit you chose, even after GitHub reports a newer on
   assert.equal(confirm.items[0].action.extension.data.head, HEAD);
 });
 
+test("a check result GitHub adds later counts as pending, not failed", () => {
+  const pr = toPr(node({ commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [run("new", "SOMETHING_NEW")] } } } }] } }));
+  assert.equal(pr.list[0].state, "pending");
+  assert.equal(pr.checks, "pending");
+  assert.ok(pr.blocker);
+  assert.ok(!rowFor(pr).menu.some((item) => item.title === "Re-run failed checks"));
+  for (const conclusion of ["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "STARTUP_FAILURE"]) {
+    assert.equal(summarize([run("x", conclusion)]).checks, "fail", conclusion);
+  }
+});
+
+test("the review search lists the most recently updated PRs first", async () => {
+  let review;
+  await fetchPrs(REPOS, async (args) => {
+    review = args.find((arg) => arg.startsWith("review="));
+    return JSON.stringify({ data: { review: { nodes: [] }, r0: { pullRequests: { nodes: [] } } } });
+  }, new Map());
+  assert.match(review, /sort:updated-desc/);
+});
+

@@ -85,9 +85,9 @@ uses its own saved login. It only ever runs:
 ## Limits
 
 It reads the first 50 GitHub repositories of your projects, the 50 most recently updated
-open pull requests of each, the first 50 pull requests waiting on your review, and the first
-100 checks of each pull request. When it reaches one of these limits, the panel says so. A
-pull request with more than 100 checks takes its dot, and whether it can merge, from GitHub's
+open pull requests of each, the 50 most recently updated pull requests waiting on your review,
+and the first 100 checks of each pull request. When it reaches one of these limits, the panel
+says so. A pull request with more than 100 checks takes its dot, and whether it can merge, from GitHub's
 overall result for all of them.
 
 Ghostex shows a panel of up to 64 KiB. When every pull request wouldn't fit, the panel shows

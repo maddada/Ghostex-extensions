@@ -32,7 +32,7 @@ const PR_FIELDS = `
 // shortcut: 50 repos, 50 PRs per repo and 100 checks per PR; the panel says when it hit a limit.
 export const MAX_REPOS = 50;
 const PAGE = 50;
-const REVIEW_SEARCH = "is:pr is:open archived:false review-requested:@me";
+const REVIEW_SEARCH = "is:pr is:open archived:false review-requested:@me sort:updated-desc";
 
 /** One GraphQL query for every repo's open PRs plus the PRs waiting on your review. */
 export function buildQuery(repos) {
@@ -97,6 +97,9 @@ export async function projectRepos(projects, remoteOf = originOf) {
   return [...repos.values()];
 }
 
+/** Check run conclusions and status states GitHub reports as failed. */
+const FAILED = new Set(["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "STARTUP_FAILURE"]);
+
 /**
  * Folds CheckRuns and StatusContexts into counts. A re-run replaces the earlier run of the same
  * check in the same workflow. "action" is a run waiting on a person (an environment approval);
@@ -123,8 +126,9 @@ export function summarize(rollup) {
     else if (c.status && c.status !== "COMPLETED") state = "pending";
     else if (outcome === "SUCCESS" || outcome === "NEUTRAL") state = "pass";
     else if (outcome === "SKIPPED") state = "skipped";
-    else if (["PENDING", "EXPECTED", ""].includes(outcome)) state = "pending";
-    else state = "fail";
+    else if (FAILED.has(outcome)) state = "fail";
+    // PENDING, EXPECTED, and any result GitHub adds later: not a pass, but not a failure to re-run.
+    else state = "pending";
     counts[state === "action" ? "pending" : state]++;
     const run = c.checkSuite?.workflowRun?.databaseId ?? null; // the Actions run behind a check, if any
     list.push({ name: c.name ?? c.context ?? "check", state, url: c.detailsUrl || c.targetUrl || null, run });
