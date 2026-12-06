@@ -285,6 +285,7 @@ export function keyOf(pr) {
 /** What you can do with a PR right now: [title, icon, extension action name], in button order. */
 export function actionsFor(pr) {
   const actions = [];
+  if (pr.mergeState === "BEHIND") actions.push(["Update branch", "git-pull-request", "update"]);
   if (!pr.blocker) actions.push(["Merge (squash)…", "git-merge", "merge"]);
   if (pr.requested && pr.myReview !== "APPROVED") actions.push(["Approve…", "check", "approve"]);
   if (pr.checks === "fail") actions.push(["Re-run failed checks", "refresh", "rerun"]);
@@ -453,6 +454,12 @@ export async function carryOut(pending, repos, runGh = gh) {
     await runGh(["pr", "merge", String(pr.number), "-R", pr.repo, "--squash", "--match-head-commit", pr.head]);
     return `Merged ${name}, or added it to the merge queue.`;
   }
+  if (pending.kind === "update") {
+    if (pr.mergeState !== "BEHIND") throw new Error(`${name} is not behind its base branch.`);
+    // Merges the base into the PR branch, like GitHub's Update branch button.
+    await runGh(["pr", "update-branch", String(pr.number), "-R", pr.repo]);
+    return `Updating ${name} with its base branch.`;
+  }
   if (pending.kind === "rerun") {
     const runs = JSON.parse(
       await runGh(["run", "list", "-R", pr.repo, "--commit", pr.head, "--limit", "100", "--json", "databaseId,conclusion"]),
@@ -537,6 +544,11 @@ function start(port) {
       const target = parseTarget(data);
       if (!target) return;
       return act({ kind: "rerun", ...target }, `Re-running failed checks on ${keyOf(target)}…`);
+    }
+    if (name === "update") {
+      const target = parseTarget(data);
+      if (!target) return;
+      return act({ kind: "update", ...target }, `Updating the branch of ${keyOf(target)}…`);
     }
     if (name === "merge" || name === "approve") {
       const target = parseTarget(data);

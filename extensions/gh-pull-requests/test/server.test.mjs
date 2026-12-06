@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { MAX_REPOS, PANEL_ROUTES, buildPanel, carryOut, confirms, checksLabel, fetchPrs, parseTarget, projectRepos, repoFromRemote, requiredChecks, rowFor, summarize, toPr, withRequired } from "../src/server.mjs";
+import { MAX_REPOS, PANEL_ROUTES, buildPanel, carryOut, confirms, checksLabel, detailBlocks, fetchPrs, parseTarget, projectRepos, repoFromRemote, requiredChecks, rowFor, summarize, toPr, withRequired } from "../src/server.mjs";
 
 test("every panel surface the manifest declares gets written", () => {
   const manifest = JSON.parse(readFileSync(new URL("../ghostex-extension.json", import.meta.url)));
@@ -249,6 +249,30 @@ test("carryOut re-runs only the failed workflow runs on the PR's head", async ()
     ["run", "rerun", "11", "-R", "o/r", "--failed"],
     ["run", "rerun", "12", "-R", "o/r", "--failed"],
   ]);
+});
+
+test("a PR behind its base branch offers Update branch, first", () => {
+  const behind = toPr(node({ mergeStateStatus: "BEHIND" }));
+  const buttons = detailBlocks(behind).find((block) => block.id === "detail-actions").items;
+  assert.equal(buttons[0].title, "Update branch");
+  assert.equal(buttons[0].style, "primary");
+  assert.ok(rowFor(behind).menu.some((item) => item.title === "Update branch"));
+  assert.ok(!rowFor(toPr(node({ mergeStateStatus: "CLEAN" }))).menu.some((item) => item.title === "Update branch"));
+});
+
+test("carryOut updates the branch only while it is still behind, on the same commit", async () => {
+  const pending = { kind: "update", repo: "o/r", number: 7, head: HEAD };
+  const behind = fakeGh({ repo: [node({ mergeStateStatus: "BEHIND" })] });
+  assert.equal(await carryOut(pending, REPOS, behind.gh), "Updating o/r#7 with its base branch.");
+  assert.deepEqual(behind.calls, [["pr", "update-branch", "7", "-R", "o/r"]]);
+
+  const current = fakeGh({ repo: [node({ mergeStateStatus: "CLEAN" })] });
+  await assert.rejects(carryOut(pending, REPOS, current.gh), /not behind/);
+  assert.equal(current.calls.length, 0);
+
+  const moved = fakeGh({ repo: [node({ mergeStateStatus: "BEHIND", headRefOid: "b".repeat(40) })] });
+  await assert.rejects(carryOut(pending, REPOS, moved.gh), /new commits/);
+  assert.equal(moved.calls.length, 0);
 });
 
 test("carryOut approves only PRs waiting on your review", async () => {

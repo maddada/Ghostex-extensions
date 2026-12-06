@@ -6,4 +6,5 @@
   by project, and the ones elsewhere waiting on your review, with check status, in the
   sidebar and a side panel.
 - Tap a pull request to see its checks and act on it: merge (squash) or approve after a
-  confirmation, re-run failed checks, or open it on GitHub.
+  confirmation, re-run failed checks, update a branch that is behind its base, or open it
+  on GitHub.
