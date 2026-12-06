@@ -52,7 +52,8 @@ export function buildQuery(repos) {
 export async function gh(args) {
   try {
     const { stdout } = await run("gh", args, {
-      env: { ...process.env, PATH, GH_PROMPT_DISABLED: "1" },
+      // Only github.com remotes are read, so never follow a GH_HOST set for GitHub Enterprise.
+      env: { ...process.env, PATH, GH_PROMPT_DISABLED: "1", GH_HOST: "github.com" },
       timeout: 60_000,
       maxBuffer: 32 * 1024 * 1024,
     });
@@ -586,6 +587,9 @@ function start(port) {
     } catch (error) {
       state.notice = error.message;
     }
+    // A refresh that started before the action may have read GitHub before it: let it finish,
+    // then read again.
+    if (refreshing) await refreshing;
     return refresh();
   }
 
