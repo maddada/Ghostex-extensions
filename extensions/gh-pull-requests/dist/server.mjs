@@ -25,7 +25,7 @@ const PR_FIELDS = `
     viewerLatestReview { state commit { oid } }
     commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage } nodes {
       __typename
-      ... on CheckRun { name status conclusion detailsUrl checkSuite { createdAt workflowRun { workflow { id } } } }
+      ... on CheckRun { name status conclusion detailsUrl checkSuite { createdAt workflowRun { databaseId workflow { id } } } }
       ... on StatusContext { context state targetUrl }
     } } } } } }
   }`;
@@ -126,7 +126,8 @@ export function summarize(rollup) {
     else if (["PENDING", "EXPECTED", ""].includes(outcome)) state = "pending";
     else state = "fail";
     counts[state === "action" ? "pending" : state]++;
-    list.push({ name: c.name ?? c.context ?? "check", state, url: c.detailsUrl || c.targetUrl || null });
+    const run = c.checkSuite?.workflowRun?.databaseId ?? null; // the Actions run behind a check, if any
+    list.push({ name: c.name ?? c.context ?? "check", state, url: c.detailsUrl || c.targetUrl || null, run });
   }
   let checks;
   if (list.length === 0) checks = "none";
@@ -530,9 +531,6 @@ export function confirms(pending, data) {
   );
 }
 
-/** Conclusions of a GitHub Actions run whose failed jobs `gh run rerun --failed` re-runs. */
-const RERUNNABLE = new Set(["failure", "cancelled", "timed_out", "startup_failure"]);
-
 /**
  * Merges, approves or re-runs a target after checking it again against fresh data from GitHub:
  * it must still be in your lists, on the same commit you saw, and (for a merge) free of blockers.
@@ -556,11 +554,10 @@ export async function carryOut(pending, repos, runGh = gh) {
     return `Updating ${name} with its base branch.`;
   }
   if (pending.kind === "rerun") {
-    const runs = JSON.parse(
-      await runGh(["run", "list", "-R", pr.repo, "--commit", pr.head, "--limit", "100", "--json", "databaseId,conclusion"]),
-    ).filter((r) => RERUNNABLE.has(r.conclusion));
+    // Only the Actions runs behind this PR's own failing checks, each once.
+    const runs = [...new Set(pr.list.filter((c) => c.state === "fail" && Number.isInteger(c.run)).map((c) => c.run))];
     if (runs.length === 0) throw new Error(`${name} has no failed GitHub Actions runs to re-run; its failing checks come from another service.`);
-    for (const { databaseId } of runs) await runGh(["run", "rerun", String(databaseId), "-R", pr.repo, "--failed"]);
+    for (const run of runs) await runGh(["run", "rerun", String(run), "-R", pr.repo, "--failed"]);
     return `Re-running ${runs.length} failed workflow run${runs.length === 1 ? "" : "s"} on ${name}.`;
   }
   if (pending.kind !== "approve") throw new Error(`Unknown action ${pending.kind} on ${name}.`);

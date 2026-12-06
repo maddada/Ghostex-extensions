@@ -234,18 +234,20 @@ test("carryOut merges only the same commit, freshly checked", async () => {
   await assert.rejects(carryOut(pending, REPOS, gone.gh), /no longer/);
 });
 
-test("carryOut re-runs only the failed workflow runs on the PR's head", async () => {
+test("carryOut re-runs only the workflow runs behind the PR's failing checks", async () => {
   const pending = { kind: "rerun", repo: "o/r", number: 7, head: HEAD };
-  const list = [
-    { databaseId: 11, conclusion: "failure" },
-    { databaseId: 12, conclusion: "cancelled" },
-    { databaseId: 13, conclusion: "success" },
-    { databaseId: 14, conclusion: "" },
+  const inRun = (id) => ({ checkSuite: { workflowRun: { databaseId: id, workflow: { id: `W${id}` } } } });
+  const checks = [
+    run("build", "FAILURE", inRun(11)),
+    run("test", "TIMED_OUT", inRun(11)),
+    run("lint", "CANCELLED", inRun(12)),
+    run("e2e", "SUCCESS", inRun(13)),
+    run("external", "FAILURE"),
   ];
-  const { gh, calls } = fakeGh({ repo: [node()], list });
+  const repo = [node({ commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: checks } } } }] } })];
+  const { gh, calls } = fakeGh({ repo });
   assert.equal(await carryOut(pending, REPOS, gh), "Re-running 2 failed workflow runs on o/r#7.");
   assert.deepEqual(calls, [
-    ["run", "list", "-R", "o/r", "--commit", HEAD, "--limit", "100", "--json", "databaseId,conclusion"],
     ["run", "rerun", "11", "-R", "o/r", "--failed"],
     ["run", "rerun", "12", "-R", "o/r", "--failed"],
   ]);
