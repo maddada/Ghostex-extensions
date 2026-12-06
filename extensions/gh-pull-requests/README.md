@@ -87,6 +87,10 @@ It reads the first 50 GitHub repositories of your projects, the 50 most recently
 open pull requests of each, the first 50 pull requests waiting on your review, and the first
 100 checks of each pull request. When it reaches one of these limits, the panel says so.
 
+It lists required checks that never reported ("expected") only from the base branch's
+rulesets. Checks required by classic branch protection aren't read, so a pull request they
+block still shows as blocked, without those expected checks.
+
 ## Credits
 
 The icon is Tabler Icons' `git-pull-request` (MIT licence, https://tabler.io/icons).
