@@ -35,9 +35,9 @@ and these buttons:
   so in a repository that doesn't allow squash merging, merge on GitHub instead.
 - **Approve…**, for a pull request waiting on your review that you have not approved at its
   latest commit.
-- **Re-run failed checks**, when a check failed: re-runs the failed jobs of the GitHub
-  Actions runs behind the pull request's failing checks, and no other runs. Checks from
-  other services can't be re-run from here.
+- **Re-run failed checks**, when a GitHub Actions check failed: re-runs the failed jobs of
+  the Actions runs behind the pull request's failing checks, and no other runs. Checks from
+  other services, and failures past the first 100 checks, can't be re-run from here.
 - **Update branch**, when GitHub reports the pull request's merge state as behind its base
   branch: merges the base branch into it, like GitHub's own Update branch button. It runs straight away, without a
   confirmation, and GitHub refuses it if the pull request has new commits since you saw it.

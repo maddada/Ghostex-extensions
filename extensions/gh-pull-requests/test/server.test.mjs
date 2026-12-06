@@ -139,7 +139,7 @@ test("buildPanel shows one titled block per project with PRs", () => {
 
 test("an expanded PR gets its checks and actions right under its row", () => {
   const a = toPr(node({ number: 1 }));
-  const b = toPr(node({ number: 2, commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [run("ok", "SUCCESS"), run("bad", "FAILURE")] } } } }] } }));
+  const b = toPr(node({ number: 2, commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [run("ok", "SUCCESS"), run("bad", "FAILURE", { checkSuite: { workflowRun: { databaseId: 11, workflow: { id: "W" } } } })] } } } }] } }));
   const c = toPr(node({ number: 3 }));
   const groups = [{ repo: "o/r", title: "My App", prs: [a, b, c] }];
   const blocks = buildPanel({ groups, loaded: true, open: "o/r#2" }).blocks;
@@ -451,5 +451,18 @@ test("the review search lists the most recently updated PRs first", async () => 
     return JSON.stringify({ data: { review: { nodes: [] }, r0: { pullRequests: { nodes: [] } } } });
   }, new Map());
   assert.match(review, /sort:updated-desc/);
+});
+
+test("Re-run is offered only when a failing check has an Actions run it can re-run", () => {
+  const withChecks = (nodes, extra = {}) =>
+    toPr(node({ commits: { nodes: [{ commit: { statusCheckRollup: { ...extra, contexts: { ...extra.contexts, nodes } } } }] } }));
+  const rerun = (pr) => rowFor(pr).menu.some((item) => item.title === "Re-run failed checks");
+  const actionsRun = { checkSuite: { workflowRun: { databaseId: 11, workflow: { id: "W" } } } };
+  assert.ok(rerun(withChecks([run("build", "FAILURE", actionsRun)])));
+  // A failure from another service, or one past the first page of checks: nothing to re-run here.
+  assert.ok(!rerun(withChecks([run("external", "FAILURE")])));
+  const pastFirstPage = withChecks([run("build", "SUCCESS", actionsRun)], { state: "FAILURE", contexts: { pageInfo: { hasNextPage: true } } });
+  assert.equal(pastFirstPage.checks, "fail");
+  assert.ok(!rerun(pastFirstPage));
 });
 

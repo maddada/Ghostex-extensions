@@ -337,13 +337,21 @@ export function keyOf(pr) {
   return `${pr.repo}#${pr.number}`;
 }
 
+/**
+ * The GitHub Actions runs behind a PR's failing checks, each once. A failure from another
+ * service, or past the first page of checks, has none here.
+ */
+export function failedRuns(pr) {
+  return [...new Set(pr.list.filter((c) => c.state === "fail" && Number.isInteger(c.run)).map((c) => c.run))];
+}
+
 /** What you can do with a PR right now: [title, icon, extension action name], in button order. */
 export function actionsFor(pr) {
   const actions = [];
   if (pr.mergeState === "BEHIND") actions.push(["Update branch", "git-pull-request", "update"]);
   if (!pr.blocker) actions.push(["Merge (squash)…", "git-merge", "merge"]);
   if (pr.requested && pr.myReview !== "APPROVED") actions.push(["Approve…", "check", "approve"]);
-  if (pr.checks === "fail") actions.push(["Re-run failed checks", "refresh", "rerun"]);
+  if (failedRuns(pr).length > 0) actions.push(["Re-run failed checks", "refresh", "rerun"]);
   return actions;
 }
 
@@ -558,8 +566,7 @@ export async function carryOut(pending, repos, runGh = gh) {
     return `Updating ${name} with its base branch.`;
   }
   if (pending.kind === "rerun") {
-    // Only the Actions runs behind this PR's own failing checks, each once.
-    const runs = [...new Set(pr.list.filter((c) => c.state === "fail" && Number.isInteger(c.run)).map((c) => c.run))];
+    const runs = failedRuns(pr);
     if (runs.length === 0) throw new Error(`${name} has no failed GitHub Actions runs to re-run; its failing checks come from another service.`);
     for (const run of runs) await runGh(["run", "rerun", String(run), "-R", pr.repo, "--failed"]);
     return `Re-running ${runs.length} failed workflow run${runs.length === 1 ? "" : "s"} on ${name}.`;
