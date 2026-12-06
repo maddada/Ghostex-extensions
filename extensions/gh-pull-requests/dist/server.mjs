@@ -23,7 +23,7 @@ const PR_FIELDS = `
     number title url isDraft mergeable mergeStateStatus baseRefName reviewDecision headRefOid
     repository { nameWithOwner }
     viewerLatestReview { state }
-    commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { pageInfo { hasNextPage } nodes {
+    commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage } nodes {
       __typename
       ... on CheckRun { name status conclusion detailsUrl checkSuite { createdAt workflowRun { workflow { id } } } }
       ... on StatusContext { context state targetUrl }
@@ -84,13 +84,15 @@ async function originOf(path) {
 
 /** Each GitHub repo among your Ghostex projects, once, named after its first project. */
 export async function projectRepos(projects, remoteOf = originOf) {
+  // GitHub names are case-insensitive: Acme/App and acme/app are one repo.
   const repos = new Map();
   for (const project of projects) {
     const url = project.path ? await remoteOf(project.path) : null;
     const repo = url ? repoFromRemote(url) : null;
-    if (repo && !repos.has(repo)) repos.set(repo, project.title || repo.split("/")[1]);
+    const key = repo?.toLowerCase();
+    if (repo && !repos.has(key)) repos.set(key, { repo, title: project.title || repo.split("/")[1] });
   }
-  return [...repos].map(([repo, title]) => ({ repo, title }));
+  return [...repos.values()];
 }
 
 /**
@@ -170,20 +172,23 @@ export async function requiredChecks(repo, base, runGh = gh, cache = requiredCac
   const key = `${repo}@${base}`;
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < REQUIRED_TTL_MS) return hit.names;
-  try {
-    const rules = JSON.parse(await runGh(["api", `repos/${repo}/rules/branches/${encodeURIComponent(base)}`]));
-    const names = rules
-      .filter((rule) => rule.type === "required_status_checks")
-      .flatMap((rule) => rule.parameters?.required_status_checks ?? [])
-      .map((check) => check.context)
-      .filter((name) => typeof name === "string");
-    cache.set(key, { names, at: Date.now() });
-    return names;
-  } catch {
-    // No access to read them: show what GitHub reported (the PR stays blocked), and ask again
-    // next time instead of caching the failure.
-    return [];
-  }
+  // Cache the lookup itself, so blocked PRs on one branch that ask at once share one gh call.
+  const names = runGh(["api", `repos/${repo}/rules/branches/${encodeURIComponent(base)}`])
+    .then((raw) =>
+      JSON.parse(raw)
+        .filter((rule) => rule.type === "required_status_checks")
+        .flatMap((rule) => rule.parameters?.required_status_checks ?? [])
+        .map((check) => check.context)
+        .filter((name) => typeof name === "string"),
+    )
+    .catch(() => {
+      // No access to read them: show what GitHub reported (the PR stays blocked), and ask again
+      // next time instead of caching the failure.
+      cache.delete(key);
+      return [];
+    });
+  cache.set(key, { names, at: Date.now() });
+  return names;
 }
 
 /** "4 passed · 1 failed"; "N passed" is left out when nothing passed but something was skipped. */
@@ -198,10 +203,18 @@ export function checksLabel({ checks, counts }) {
   return parts.join(" · ");
 }
 
-/** One search result as the PR this extension works with. */
+/** GitHub's overall check result, for a PR with more checks than one page holds. */
+const OVERALL = { FAILURE: "fail", ERROR: "fail", PENDING: "pending", EXPECTED: "pending" };
+
+/** One open PR, from a repo's list or the review search, as the PR this extension works with. */
 export function toPr(node) {
-  const contexts = node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts;
+  const statusCheckRollup = node.commits?.nodes?.[0]?.commit?.statusCheckRollup;
+  const contexts = statusCheckRollup?.contexts;
   const rollup = contexts?.nodes ?? [];
+  const moreChecks = Boolean(contexts?.pageInfo?.hasNextPage);
+  const summary = summarize(rollup);
+  // A check past the first page can still fail: trust GitHub's result over the page's.
+  if (moreChecks && summary.checks !== "fail" && OVERALL[statusCheckRollup?.state]) summary.checks = OVERALL[statusCheckRollup.state];
   const pr = {
     repo: node.repository.nameWithOwner,
     number: node.number,
@@ -213,9 +226,9 @@ export function toPr(node) {
     base: node.baseRefName,
     review: node.reviewDecision ?? null,
     head: node.headRefOid,
-    moreChecks: Boolean(contexts?.pageInfo?.hasNextPage),
+    moreChecks,
     myReview: node.viewerLatestReview?.state ?? null,
-    ...summarize(rollup),
+    ...summary,
   };
   pr.blocker = blocker(pr);
   return pr;
@@ -348,6 +361,7 @@ export function detailBlocks(pr, pending = null) {
     blocks.push({
       id: "detail-checks",
       type: "rows",
+      ...(pr.moreChecks && { title: "The first 100 checks. The dot counts them all." }),
       show: 6,
       items: checks.map((c) => ({
         dot: CHECK_DOT[c.state],
@@ -387,8 +401,37 @@ function groupBlocks(id, title, prs, open, pending) {
   return blocks;
 }
 
-/** The whole panel document for the current state. */
-export function buildPanel({ groups = [], review = [], problems = [], loaded, error, notice, pending, open = null }) {
+/** Ghostex refuses a panel document over 64 KiB. */
+const PANEL_MAX_BYTES = 64 * 1024;
+const fits = (doc) => Buffer.byteLength(JSON.stringify(doc)) <= PANEL_MAX_BYTES;
+
+/**
+ * The whole panel document for the current state, with fewer PRs per list when all of them
+ * would go over Ghostex's size limit. The PR you expanded always stays.
+ */
+export function buildPanel(state) {
+  const whole = renderPanel(state);
+  if (fits(whole)) return whole;
+  const cut = (prs, keep) => prs.filter((pr, i) => i < keep || keyOf(pr) === state.open);
+  const trimmed = (keep) =>
+    renderPanel({
+      ...state,
+      groups: (state.groups ?? []).map((group) => ({ ...group, prs: cut(group.prs, keep) })),
+      review: cut(state.review ?? [], keep),
+      problems: [...(state.problems ?? []), `Showing the first ${keep} pull requests of each project, to fit the panel.`],
+    });
+  // The largest number of PRs per list that fits.
+  let low = 0;
+  let high = PAGE;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (fits(trimmed(mid))) low = mid;
+    else high = mid - 1;
+  }
+  return trimmed(low);
+}
+
+function renderPanel({ groups = [], review = [], problems = [], loaded, error, notice, pending, open = null }) {
   const blocks = [];
   if (notice) blocks.push({ id: "notice", type: "text", text: clip(notice, 4000) });
   const withPrs = groups.filter((group) => group.prs.length > 0);

@@ -318,3 +318,54 @@ test("fetchPrs says when it hit a limit instead of dropping pull requests silent
     `Showing the first ${MAX_REPOS} of your ${many.length} GitHub repositories.`,
   ]);
 });
+
+test("buildPanel stays under Ghostex's 64 KiB panel limit and says what it left out", () => {
+  const many = (repo) =>
+    Array.from({ length: 50 }, (_, i) => toPr(node({ number: i + 1, title: `${"Long title ".repeat(17)}${i}`, repository: { nameWithOwner: repo } })));
+  const groups = ["o/a", "o/b", "o/c"].map((repo) => ({ repo, title: repo, prs: many(repo) }));
+  const open = "o/c#50";
+  const doc = buildPanel({ groups, loaded: true, open });
+  assert.ok(new TextEncoder().encode(JSON.stringify(doc)).length <= 64 * 1024);
+  const text = JSON.stringify(doc);
+  assert.match(text, /Showing the first \d+ pull requests of each project/);
+  // The PR you expanded stays, with its details.
+  assert.ok(doc.blocks.some((block) => block.id === "detail-actions"));
+  assert.match(text, /#50 /);
+});
+
+test("a PR with more checks than one page uses GitHub's overall result", () => {
+  const paged = (state) =>
+    toPr(node({ commits: { nodes: [{ commit: { statusCheckRollup: { state, contexts: { pageInfo: { hasNextPage: true }, nodes: [run("ci", "SUCCESS")] } } } }] } }));
+  const failing = paged("FAILURE");
+  assert.equal(failing.checks, "fail");
+  assert.ok(failing.blocker);
+  assert.ok(!rowFor(failing).menu.some((item) => item.title.startsWith("Merge")));
+  assert.equal(paged("PENDING").checks, "pending");
+  assert.equal(paged("SUCCESS").checks, "pass");
+  const checks = detailBlocks(paged("SUCCESS")).find((block) => block.id === "detail-checks");
+  assert.match(checks.title, /first 100 checks/);
+});
+
+test("projectRepos keeps a repo once whatever the casing of its remote", async () => {
+  const remotes = { "/a": "https://github.com/Acme/App.git", "/b": "git@github.com:acme/app.git" };
+  const repos = await projectRepos([{ title: "A", path: "/a" }, { title: "B", path: "/b" }], async (path) => remotes[path]);
+  assert.deepEqual(repos, [{ repo: "Acme/App", title: "A" }]);
+});
+
+test("requiredChecks asks GitHub once for a branch, however many PRs ask at the same time", async () => {
+  let calls = 0;
+  const gh = async () => {
+    calls++;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    return JSON.stringify([{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "ci" }] } }]);
+  };
+  const cache = new Map();
+  const results = await Promise.all(Array.from({ length: 10 }, () => requiredChecks("o/r", "main", gh, cache)));
+  assert.equal(calls, 1);
+  assert.ok(results.every((names) => names.length === 1 && names[0] === "ci"));
+  // A failed read isn't cached: the next lookup asks again.
+  const failing = new Map();
+  await requiredChecks("o/x", "main", async () => { throw new Error("404"); }, failing);
+  assert.equal(failing.size, 0);
+});
+

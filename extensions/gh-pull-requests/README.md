@@ -85,7 +85,12 @@ uses its own saved login. It only ever runs:
 
 It reads the first 50 GitHub repositories of your projects, the 50 most recently updated
 open pull requests of each, the first 50 pull requests waiting on your review, and the first
-100 checks of each pull request. When it reaches one of these limits, the panel says so.
+100 checks of each pull request. When it reaches one of these limits, the panel says so. A
+pull request with more than 100 checks takes its dot, and whether it can merge, from GitHub's
+overall result for all of them.
+
+Ghostex shows a panel of up to 64 KiB. When every pull request wouldn't fit, the panel shows
+fewer from each project, always keeping the one you expanded, and says so.
 
 It lists required checks that never reported ("expected") only from the base branch's
 rulesets. Checks required by classic branch protection aren't read, so a pull request they
