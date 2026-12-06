@@ -264,7 +264,7 @@ test("carryOut updates the branch only while it is still behind, on the same com
   const pending = { kind: "update", repo: "o/r", number: 7, head: HEAD };
   const behind = fakeGh({ repo: [node({ mergeStateStatus: "BEHIND" })] });
   assert.equal(await carryOut(pending, REPOS, behind.gh), "Updating o/r#7 with its base branch.");
-  assert.deepEqual(behind.calls, [["pr", "update-branch", "7", "-R", "o/r"]]);
+  assert.deepEqual(behind.calls, [["api", "--method", "PUT", "repos/o/r/pulls/7/update-branch", "-f", `expected_head_sha=${HEAD}`]]);
 
   const current = fakeGh({ repo: [node({ mergeStateStatus: "CLEAN" })] });
   await assert.rejects(carryOut(pending, REPOS, current.gh), /not behind/);
@@ -273,6 +273,12 @@ test("carryOut updates the branch only while it is still behind, on the same com
   const moved = fakeGh({ repo: [node({ mergeStateStatus: "BEHIND", headRefOid: "b".repeat(40) })] });
   await assert.rejects(carryOut(pending, REPOS, moved.gh), /new commits/);
   assert.equal(moved.calls.length, 0);
+});
+
+test("carryOut refuses an action it doesn't know instead of approving", async () => {
+  const asked = fakeGh({ repo: [node()], review: [node()] });
+  await assert.rejects(carryOut({ kind: "close", repo: "o/r", number: 7, head: HEAD }, REPOS, asked.gh), /Unknown action/);
+  assert.equal(asked.calls.length, 0);
 });
 
 test("carryOut approves only PRs waiting on your review", async () => {

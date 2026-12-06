@@ -37,9 +37,9 @@ and these buttons:
 - **Re-run failed checks**, when a check failed: re-runs the failed jobs of the GitHub
   Actions runs on the pull request's latest commit that failed, were cancelled or timed out.
   Checks from other services can't be re-run from here.
-- **Update branch**, when the pull request is behind its base branch: merges the base
-  branch into it, like GitHub's own Update branch button. It runs straight away, without a
-  confirmation, and only if the pull request is still behind on the commit you saw.
+- **Update branch**, when GitHub reports the pull request's merge state as behind its base
+  branch: merges the base branch into it, like GitHub's own Update branch button. It runs straight away, without a
+  confirmation, and GitHub refuses it if the pull request has new commits since you saw it.
 - **Open on GitHub**.
 
 Right-click a row for the same actions as a menu.
@@ -78,7 +78,8 @@ uses its own saved login. It only ever runs:
 - `gh pr merge`, and `gh api --method POST repos/<repo>/pulls/<number>/reviews` (an
   approval pinned to the commit you saw), only after you confirm;
 - `gh run list` and `gh run rerun --failed`;
-- `gh pr update-branch`, when you tap Update branch.
+- `gh api --method PUT repos/<repo>/pulls/<number>/update-branch` (pinned to the commit you
+  saw), when you tap Update branch.
 
 ## Limits
 

@@ -456,8 +456,9 @@ export async function carryOut(pending, repos, runGh = gh) {
   }
   if (pending.kind === "update") {
     if (pr.mergeState !== "BEHIND") throw new Error(`${name} is not behind its base branch.`);
-    // Merges the base into the PR branch, like GitHub's Update branch button.
-    await runGh(["pr", "update-branch", String(pr.number), "-R", pr.repo]);
+    // Merges the base into the PR branch, like GitHub's Update branch button. GitHub refuses it
+    // if someone pushed since: `gh pr update-branch` can't pin the head commit, so use the API.
+    await runGh(["api", "--method", "PUT", `repos/${pr.repo}/pulls/${pr.number}/update-branch`, "-f", `expected_head_sha=${pr.head}`]);
     return `Updating ${name} with its base branch.`;
   }
   if (pending.kind === "rerun") {
@@ -468,6 +469,7 @@ export async function carryOut(pending, repos, runGh = gh) {
     for (const { databaseId } of runs) await runGh(["run", "rerun", String(databaseId), "-R", pr.repo, "--failed"]);
     return `Re-running ${runs.length} failed workflow run${runs.length === 1 ? "" : "s"} on ${name}.`;
   }
+  if (pending.kind !== "approve") throw new Error(`Unknown action ${pending.kind} on ${name}.`);
   if (!pr.requested) throw new Error(`${name} is not waiting on your review.`);
   if (pr.myReview === "APPROVED") throw new Error(`You already approved ${name}.`);
   // Pin the approval to the commit you confirmed, in case someone pushes in the meantime.
@@ -540,15 +542,11 @@ function start(port) {
       if (state.pending && keyOf(state.pending) !== state.open) clearPending();
       return publish();
     }
-    if (name === "rerun") {
+    if (name === "rerun" || name === "update") {
       const target = parseTarget(data);
       if (!target) return;
-      return act({ kind: "rerun", ...target }, `Re-running failed checks on ${keyOf(target)}…`);
-    }
-    if (name === "update") {
-      const target = parseTarget(data);
-      if (!target) return;
-      return act({ kind: "update", ...target }, `Updating the branch of ${keyOf(target)}…`);
+      const doing = name === "rerun" ? "Re-running failed checks on" : "Updating the branch of";
+      return act({ kind: name, ...target }, `${doing} ${keyOf(target)}…`);
     }
     if (name === "merge" || name === "approve") {
       const target = parseTarget(data);
