@@ -117,7 +117,7 @@ test("rowFor offers merge only when unblocked and approve only when your review 
   assert.ok(!titles(toPr(node())).includes("Approve…"));
   assert.ok(!titles(toPr(node({ isDraft: true }))).includes("Merge (squash)…"));
   assert.ok(titles({ ...toPr(node()), requested: true }).includes("Approve…"));
-  assert.ok(!titles({ ...toPr(node({ viewerLatestReview: { state: "APPROVED" } })), requested: true }).includes("Approve…"));
+  assert.ok(!titles({ ...toPr(node({ viewerLatestReview: { state: "APPROVED", commit: { oid: HEAD } } })), requested: true }).includes("Approve…"));
 });
 
 test("buildPanel shows one titled block per project with PRs", () => {
@@ -291,7 +291,7 @@ test("carryOut approves only PRs waiting on your review", async () => {
   await assert.rejects(carryOut(pending, REPOS, own.gh), /not waiting on your review/);
   assert.equal(own.calls.length, 0);
 
-  const done = fakeGh({ repo: [node({ viewerLatestReview: { state: "APPROVED" } })], review: [node()] });
+  const done = fakeGh({ repo: [node({ viewerLatestReview: { state: "APPROVED", commit: { oid: HEAD } } })], review: [node()] });
   await assert.rejects(carryOut(pending, REPOS, done.gh), /already approved/);
   assert.equal(done.calls.length, 0);
 });
@@ -381,5 +381,53 @@ test("buildPanel keeps as many PRs as fit when not even one per project does", (
   assert.doesNotMatch(text, /No open pull requests/);
   const shown = Number(text.match(/Showing (\d+) of 50 pull requests/)[1]);
   assert.ok(shown > 0 && shown < 50);
+});
+
+test("a repo reached under two names (renamed or transferred) shows once", async () => {
+  const gh = async () =>
+    JSON.stringify({
+      data: {
+        review: { nodes: [] },
+        r0: { nameWithOwner: "new/app", pullRequests: { nodes: [node({ repository: { nameWithOwner: "new/app" } })] } },
+        r1: { nameWithOwner: "new/app", pullRequests: { nodes: [node({ repository: { nameWithOwner: "new/app" } })] } },
+      },
+    });
+  const { groups } = await fetchPrs([{ repo: "old/app", title: "Old" }, { repo: "new/app", title: "New" }], gh, new Map());
+  assert.equal(groups.filter((group) => group.prs.length > 0).length, 1);
+  const doc = buildPanel({ groups, loaded: true, open: "new/app#7" });
+  const ids = doc.blocks.map((block) => block.id);
+  assert.equal(new Set(ids).size, ids.length);
+});
+
+test("clipping a long title never splits an emoji in half", () => {
+  const pr = toPr(node({ title: `${"a".repeat(195)}🚀🚀🚀` }));
+  const { title } = rowFor(pr);
+  assert.ok(title.isWellFormed());
+  assert.ok([...title].length <= 200);
+});
+
+test("a PR asking for your review again after new commits offers Approve again", () => {
+  const stale = { ...toPr(node({ viewerLatestReview: { state: "APPROVED", commit: { oid: "b".repeat(40) } } })), requested: true };
+  assert.ok(rowFor(stale).menu.some((item) => item.title === "Approve…"));
+});
+
+test("requiredChecks runs at most 4 gh lookups at once", async () => {
+  let active = 0;
+  let most = 0;
+  const gh = async () => {
+    most = Math.max(most, ++active);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    active--;
+    return "[]";
+  };
+  await Promise.all(Array.from({ length: 12 }, (_, i) => requiredChecks("o/r", `b${i}`, gh, new Map())));
+  assert.ok(most <= 4, `ran ${most} at once`);
+});
+
+test("Confirm carries the commit you chose, even after GitHub reports a newer one", () => {
+  const pr = toPr(node({ headRefOid: "b".repeat(40) }));
+  const pending = { kind: "merge", repo: "o/r", number: 7, head: HEAD };
+  const confirm = detailBlocks(pr, pending).find((block) => block.id === "detail-confirm");
+  assert.equal(confirm.items[0].action.extension.data.head, HEAD);
 });
 

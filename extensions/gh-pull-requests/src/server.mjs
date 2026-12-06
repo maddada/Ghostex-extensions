@@ -22,7 +22,7 @@ const PR_FIELDS = `
   ... on PullRequest {
     number title url isDraft mergeable mergeStateStatus baseRefName reviewDecision headRefOid
     repository { nameWithOwner }
-    viewerLatestReview { state }
+    viewerLatestReview { state commit { oid } }
     commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage } nodes {
       __typename
       ... on CheckRun { name status conclusion detailsUrl checkSuite { createdAt workflowRun { workflow { id } } } }
@@ -39,6 +39,7 @@ export function buildQuery(repos) {
   const perRepo = repos.map(({ repo }, i) => {
     const [owner, name] = repo.split("/");
     return `r${i}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) {
+      nameWithOwner
       pullRequests(states: OPEN, first: ${PAGE}, orderBy: { field: UPDATED_AT, direction: DESC }) { pageInfo { hasNextPage } nodes { ${PR_FIELDS} } }
     }`;
   });
@@ -166,6 +167,28 @@ export function withRequired(pr, required) {
 }
 
 const requiredCache = new Map();
+
+/** Runs at most `n` of the given jobs at once; the rest wait their turn. */
+function limit(n) {
+  let active = 0;
+  const waiting = [];
+  const next = () => {
+    if (active >= n || waiting.length === 0) return;
+    active++;
+    const { job, resolve, reject } = waiting.shift();
+    job().then(resolve, reject).finally(() => {
+      active--;
+      next();
+    });
+  };
+  return (job) =>
+    new Promise((resolve, reject) => {
+      waiting.push({ job, resolve, reject });
+      next();
+    });
+}
+// Each repo and base branch is its own gh process; don't start dozens at once.
+const lookupSlot = limit(4);
 const REQUIRED_TTL_MS = 10 * 60_000;
 
 /** The status checks a branch's rulesets require, cached for ten minutes; [] when unreadable. */
@@ -174,7 +197,7 @@ export async function requiredChecks(repo, base, runGh = gh, cache = requiredCac
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < REQUIRED_TTL_MS) return hit.names;
   // Cache the lookup itself, so blocked PRs on one branch that ask at once share one gh call.
-  const names = runGh(["api", `repos/${repo}/rules/branches/${encodeURIComponent(base)}`])
+  const names = lookupSlot(() => runGh(["api", `repos/${repo}/rules/branches/${encodeURIComponent(base)}`]))
     .then((raw) =>
       JSON.parse(raw)
         .filter((rule) => rule.type === "required_status_checks")
@@ -228,7 +251,8 @@ export function toPr(node) {
     review: node.reviewDecision ?? null,
     head: node.headRefOid,
     moreChecks,
-    myReview: node.viewerLatestReview?.state ?? null,
+    // A review of an older commit doesn't count: the author may be asking you to review again.
+    myReview: node.viewerLatestReview?.commit?.oid === node.headRefOid ? node.viewerLatestReview.state : null,
     ...summary,
   };
   pr.blocker = blocker(pr);
@@ -268,9 +292,17 @@ export async function fetchPrs(allRepos, runGh = gh, cache = requiredCache) {
   const requested = await addRequiredChecks(data.review?.nodes);
   const requestedKeys = new Set(requested.map(keyOf));
   if (data.review?.pageInfo?.hasNextPage) problems.push(`Showing the first ${PAGE} pull requests waiting on your review.`);
+  // GitHub follows renames and transfers: two remotes can name one repo. Keep its first project.
+  const seen = new Set();
+  const unique = repos
+    .map((entry, i) => ({ ...entry, result: data[`r${i}`] }))
+    .filter(({ repo, result }) => {
+      const name = (result?.nameWithOwner ?? repo).toLowerCase();
+      return !seen.has(name) && seen.add(name);
+    });
   const groups = await Promise.all(
-    repos.map(async ({ repo, title }, i) => {
-      const list = data[`r${i}`]?.pullRequests;
+    unique.map(async ({ repo, title, result }) => {
+      const list = result?.pullRequests;
       if (list?.pageInfo?.hasNextPage) problems.push(`Showing the ${PAGE} most recently updated open pull requests of ${repo}.`);
       const prs = await addRequiredChecks(list?.nodes);
       return { repo, title, prs: prs.map((pr) => ({ ...pr, requested: requestedKeys.has(keyOf(pr)) })) };
@@ -288,7 +320,11 @@ export async function fetchPrs(allRepos, runGh = gh, cache = requiredCache) {
 /** Every PR fetchPrs found, in panel order. */
 export const allPrs = ({ groups, review }) => [...groups.flatMap((group) => group.prs), ...review];
 
-const clip = (text, max = 200) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+/** At most `max` characters, counted and cut by code point so an emoji is never split. */
+function clip(text, max = 200) {
+  const chars = [...text];
+  return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : text;
+}
 const DOT = { pass: "green", fail: "red", pending: "yellow", skipped: "gray", none: "gray" };
 const CHECK_DOT = { pass: "green", fail: "red", pending: "yellow", action: "blue", skipped: "gray" };
 const CHECK_ORDER = { fail: 0, action: 1, pending: 2, pass: 3, skipped: 4 };
@@ -346,7 +382,7 @@ function confirmBlock(pr, pending) {
         title: verb,
         icon: merge ? "git-merge" : "check",
         style: "primary",
-        action: { extension: { name: "confirm", data: { kind: pending.kind, repo: pr.repo, number: pr.number, head: pr.head } } },
+        action: { extension: { name: "confirm", data: { kind: pending.kind, repo: pr.repo, number: pr.number, head: pending.head } } },
       },
       { title: "Cancel", icon: "x", action: { extension: "cancel" } },
     ],
@@ -548,13 +584,17 @@ function start(port) {
     return answer;
   }
 
-  async function publish() {
-    const document = buildPanel(state);
-    await Promise.all(
-      PANEL_ROUTES.map(async (route) => {
-        await call("PUT", route, { document }).catch((error) => console.error(error.message));
-      }),
-    );
+  // One publish at a time, each built from the state when its turn comes, so an older panel can
+  // never land after a newer one.
+  let publishing = Promise.resolve();
+  function publish() {
+    publishing = publishing.then(async () => {
+      const document = buildPanel(state);
+      await Promise.all(
+        PANEL_ROUTES.map((route) => call("PUT", route, { document }).catch((error) => console.error(error.message))),
+      );
+    }).catch((error) => console.error(error.message)); // keep the queue going after a failure
+    return publishing;
   }
 
   function refresh() {

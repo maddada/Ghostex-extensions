@@ -33,7 +33,8 @@ and these buttons:
 - **Merge (squash)…**, when the pull request is not a draft, its checks pass and GitHub
   says it can merge. Otherwise the buttons say why it can't merge yet. It always squashes,
   so in a repository that doesn't allow squash merging, merge on GitHub instead.
-- **Approve…**, for a pull request waiting on your review that you have not approved yet.
+- **Approve…**, for a pull request waiting on your review that you have not approved at its
+  latest commit.
 - **Re-run failed checks**, when a check failed: re-runs the failed jobs of the GitHub
   Actions runs on the pull request's latest commit that failed, were cancelled or timed out.
   Checks from other services can't be re-run from here.
