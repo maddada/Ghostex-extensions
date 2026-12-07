@@ -50,6 +50,9 @@ test("repoFromRemote reads GitHub https and ssh remotes only", () => {
   assert.equal(repoFromRemote("https://x-access-token:secret@github.com/o/r"), "o/r");
   assert.equal(repoFromRemote("git@github.com:o/my.repo.git"), "o/my.repo");
   assert.equal(repoFromRemote("ssh://git@github.com/o/r.git"), "o/r");
+  assert.equal(repoFromRemote("ssh://git@github.com:22/o/r.git"), "o/r");
+  assert.equal(repoFromRemote("ssh://git@ssh.github.com:443/o/r.git"), "o/r");
+  assert.equal(repoFromRemote("ssh://git@github.com.evil.io:22/o/r.git"), null);
   assert.equal(repoFromRemote("https://gitlab.com/o/r.git"), null);
   assert.equal(repoFromRemote("https://github.com/o/r/../../x"), null);
 });

@@ -87,10 +87,13 @@ export async function gh(args) {
   }
 }
 
-/** "owner/repo" from a GitHub remote URL (https or ssh), or null for anything else. */
+/**
+ * "owner/repo" from a GitHub remote URL, or null for anything else: https, scp-style ssh, and
+ * ssh:// with an optional port, including GitHub's SSH-over-443 host ssh.github.com.
+ */
 export function repoFromRemote(url) {
   const match =
-    /^(?:https:\/\/(?:[^@/]+@)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(
+    /^(?:https:\/\/(?:[^@/]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@(?:ssh\.)?github\.com(?::\d+)?\/)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(
       url.trim(),
     );
   const repo = match ? `${match[1]}/${match[2]}` : null;
