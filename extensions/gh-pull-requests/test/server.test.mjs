@@ -517,3 +517,15 @@ test("repoFromRemote takes only names GitHub allows", () => {
   assert.equal(repoFromRemote("git@github.com:acme/my.app.git"), "acme/my.app");
 });
 
+
+test("the first batch failing keeps the later batches' repos", async () => {
+  const repos = Array.from({ length: 7 }, (_, i) => ({ repo: `o/r${i}`, title: `P${i}` }));
+  const gh = async (args) => {
+    if (args.some((arg) => arg.startsWith("review="))) throw new Error("HTTP 502");
+    return JSON.stringify({ data: { r5: { pullRequests: { nodes: [node({ number: 5 })] } }, r6: { pullRequests: { nodes: [] } } } });
+  };
+  const { groups, problems } = await fetchPrs(repos, gh, new Map());
+  assert.deepEqual(groups.find((g) => g.repo === "o/r5").prs.map((pr) => pr.number), [5]);
+  assert.ok(problems.some((problem) => problem.includes("HTTP 502")));
+  await assert.rejects(fetchPrs(repos, async () => { throw new Error("HTTP 502"); }, new Map()), /HTTP 502/);
+});

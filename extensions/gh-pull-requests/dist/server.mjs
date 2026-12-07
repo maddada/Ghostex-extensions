@@ -297,17 +297,16 @@ export function toPr(node) {
 export async function fetchPrs(allRepos, runGh = gh, cache = requiredCache) {
   const repos = allRepos.slice(0, MAX_REPOS);
   // The first query also asks for your review requests; the rest of the repos go 5 at a time, so
-  // no answer outgrows gh's output cap. A later batch failing costs only its own repos.
+  // no answer outgrows gh's output cap. A batch failing costs only its own repos.
   const ask = (start, review) =>
-    graphql(buildQuery(repos.slice(start, start + BATCH), start, review), review ? ["-f", `review=${REVIEW_SEARCH}`] : [], runGh);
+    graphql(buildQuery(repos.slice(start, start + BATCH), start, review), review ? ["-f", `review=${REVIEW_SEARCH}`] : [], runGh)
+      .catch((error) => ({ errors: [{ message: error.message }] }));
   const later = [];
-  for (let start = BATCH; start < repos.length; start += BATCH) {
-    later.push(querySlot(() => ask(start, false)).catch((error) => ({ errors: [{ message: error.message }] })));
-  }
+  for (let start = BATCH; start < repos.length; start += BATCH) later.push(querySlot(() => ask(start, false)));
   const answers = await Promise.all([ask(0, true), ...later]);
   const data = Object.assign({}, ...answers.map((answer) => answer.data ?? {}));
   const errors = answers.flatMap((answer) => answer.errors ?? []);
-  if (!answers[0].data) throw new Error(errors[0]?.message ?? "GitHub returned no data.");
+  if (!answers.some((answer) => answer.data)) throw new Error(errors[0]?.message ?? "GitHub returned no data.");
   // Search can return issues too; they have no repository field in this selection.
   const prs = (nodes) => (nodes ?? []).filter((node) => node?.repository).map(toPr);
   // Only a blocked PR can be waiting on a required check that never reported. A PR with more
