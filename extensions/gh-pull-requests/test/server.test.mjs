@@ -349,6 +349,7 @@ test("a PR with more checks than one page uses GitHub's overall result", () => {
   assert.ok(failing.blocker);
   assert.ok(!rowFor(failing).menu.some((item) => item.title.startsWith("Merge")));
   assert.equal(paged("PENDING").checks, "pending");
+  assert.equal(paged("PENDING").blocker, "Checks are still running.");
   assert.equal(paged("SUCCESS").checks, "pass");
   const checks = detailBlocks(paged("SUCCESS")).find((block) => block.id === "detail-checks");
   assert.match(checks.title, /first 100 checks/);

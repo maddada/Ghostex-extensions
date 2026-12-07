@@ -181,7 +181,10 @@ export function blocker({ draft, mergeable, mergeState, checks, list = [] }) {
   const expected = list.filter((c) => c.expected).map((c) => c.name);
   if (expected.length > 0) return clip(`Required checks never reported: ${expected.join(", ")}.`);
   if (checks === "pending") {
-    return list.some((c) => c.state === "pending") ? "Checks are still running." : "A check is waiting for someone's approval.";
+    // Say "approval" only for a check we saw waiting on one; past one page of checks we can't see.
+    return list.some((c) => c.state === "action") && !list.some((c) => c.state === "pending")
+      ? "A check is waiting for someone's approval."
+      : "Checks are still running.";
   }
   if (mergeable === "CONFLICTING") return "It has merge conflicts.";
   if (mergeable !== "MERGEABLE") return "GitHub is still working out whether it can merge.";
