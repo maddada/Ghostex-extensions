@@ -532,3 +532,14 @@ test("the first batch failing keeps the later batches' repos", async () => {
   assert.ok(problems.some((problem) => problem.includes("HTTP 502")));
   await assert.rejects(fetchPrs(repos, async () => { throw new Error("HTTP 502"); }, new Map()), /HTTP 502/);
 });
+
+test("a renamed repo keeps the lookup that worked, even when the failed one came first", async () => {
+  const repos = [{ repo: "new/app", title: "New" }, ...[1, 2, 3, 4].map((i) => ({ repo: `o/r${i}`, title: `P${i}` })), { repo: "old/app", title: "Old" }];
+  const gh = async (args) => {
+    if (args.some((arg) => arg.startsWith("review="))) throw new Error("HTTP 502");
+    return JSON.stringify({ data: { r5: { nameWithOwner: "new/app", pullRequests: { nodes: [node({ number: 5 })] } } } });
+  };
+  const { groups } = await fetchPrs(repos, gh, new Map());
+  const app = groups.filter((g) => g.repo.endsWith("/app"));
+  assert.deepEqual(app.map((g) => g.prs.map((pr) => pr.number)), [[5]]);
+});

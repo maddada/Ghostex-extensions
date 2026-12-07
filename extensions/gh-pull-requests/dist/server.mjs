@@ -326,14 +326,16 @@ export async function fetchPrs(allRepos, runGh = gh, cache = requiredCache) {
   const requested = await addRequiredChecks(data.review?.nodes);
   const requestedKeys = new Set(requested.map(keyOf));
   if (data.review?.pageInfo?.hasNextPage) problems.push(`Showing the first ${PAGE} pull requests waiting on your review.`);
-  // GitHub follows renames and transfers: two remotes can name one repo. Keep its first project.
+  // GitHub follows renames and transfers: two remotes can name one repo. Keep its first project
+  // that GitHub answered for; a failed lookup never hides one that worked.
+  const entries = repos.map((entry, i) => ({ ...entry, result: data[`r${i}`] }));
+  const answered = new Set(entries.map(({ result }) => result?.nameWithOwner?.toLowerCase()).filter(Boolean));
   const seen = new Set();
-  const unique = repos
-    .map((entry, i) => ({ ...entry, result: data[`r${i}`] }))
-    .filter(({ repo, result }) => {
-      const name = (result?.nameWithOwner ?? repo).toLowerCase();
-      return !seen.has(name) && seen.add(name);
-    });
+  const unique = entries.filter(({ repo, result }) => {
+    if (!result && answered.has(repo.toLowerCase())) return false;
+    const name = (result?.nameWithOwner ?? repo).toLowerCase();
+    return !seen.has(name) && seen.add(name);
+  });
   const groups = await Promise.all(
     unique.map(async ({ repo, title, result }) => {
       const list = result?.pullRequests;
