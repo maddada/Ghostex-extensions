@@ -172,6 +172,8 @@ export function summarize(rollup) {
   return { counts, checks, list };
 }
 
+const MERGEABLE_STATES = new Set(["CLEAN", "HAS_HOOKS", "UNSTABLE"]);
+
 /** Why the PR cannot be merged from here, or null when it can. */
 export function blocker({ draft, mergeable, mergeState, checks, list = [] }) {
   if (draft) return "It is a draft.";
@@ -186,6 +188,9 @@ export function blocker({ draft, mergeable, mergeState, checks, list = [] }) {
   // mergeable only rules out conflicts; mergeStateStatus applies the branch's rules too.
   if (mergeState === "BLOCKED") return "The branch's rules block it: a required review or check is missing.";
   if (mergeState === "BEHIND") return "It is behind its base branch.";
+  // Only these merge states mean GitHub would merge it now; anything else (UNKNOWN, DIRTY, a
+  // state added later) waits.
+  if (!MERGEABLE_STATES.has(mergeState)) return "GitHub hasn't said it can merge yet.";
   return null;
 }
 
@@ -733,7 +738,8 @@ function start(port) {
     const decoder = new TextDecoder();
     let buffer = "";
     for await (const chunk of response.body) {
-      buffer += decoder.decode(chunk, { stream: true });
+      // Server-sent events may end lines with \r\n or \r as well as \n.
+      buffer += decoder.decode(chunk, { stream: true }).replace(/\r\n?/g, "\n");
       let end;
       while ((end = buffer.indexOf("\n\n")) !== -1) {
         const line = buffer.slice(0, end).split("\n").find((l) => l.startsWith("data: "));

@@ -19,6 +19,7 @@ function node(overrides = {}) {
     url: "https://github.com/o/r/pull/7",
     isDraft: false,
     mergeable: "MERGEABLE",
+    mergeStateStatus: "CLEAN",
     reviewDecision: null,
     headRefOid: HEAD,
     repository: { nameWithOwner: "o/r" },
@@ -567,4 +568,9 @@ test("projectRepos looks up project remotes in parallel and still keeps the firs
   const repos = await projectRepos([{ title: "First", path: "/a" }, { title: "Second", path: "/b" }, { title: "Third", path: "/c" }], remoteOf);
   assert.ok(most > 1);
   assert.deepEqual(repos, [{ repo: "o/r", title: "First" }]);
+});
+
+test("merge is offered only in the merge states GitHub calls mergeable", () => {
+  for (const state of ["CLEAN", "HAS_HOOKS", "UNSTABLE"]) assert.equal(toPr(node({ mergeStateStatus: state })).blocker, null, state);
+  for (const state of ["UNKNOWN", "DIRTY", "DRAFT", null]) assert.ok(toPr(node({ mergeStateStatus: state })).blocker, String(state));
 });
