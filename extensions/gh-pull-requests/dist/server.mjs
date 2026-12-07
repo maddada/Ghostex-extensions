@@ -113,9 +113,12 @@ async function originOf(path) {
 /** Each GitHub repo among your Ghostex projects, once, named after its first project. */
 export async function projectRepos(projects, remoteOf = originOf) {
   // GitHub names are case-insensitive: Acme/App and acme/app are one repo.
+  // Look up every folder at once (8 git processes at most), then walk them in project order.
+  const gitSlot = limit(8);
+  const urls = await Promise.all(projects.map((project) => (project.path ? gitSlot(() => remoteOf(project.path)) : null)));
   const repos = new Map();
-  for (const project of projects) {
-    const url = project.path ? await remoteOf(project.path) : null;
+  for (const [i, project] of projects.entries()) {
+    const url = urls[i];
     const repo = url ? repoFromRemote(url) : null;
     const key = repo?.toLowerCase();
     if (repo && !repos.has(key)) repos.set(key, { repo, title: project.title || repo.split("/")[1] });
@@ -381,7 +384,7 @@ export function actionsFor(pr) {
   const actions = [];
   if (pr.mergeState === "BEHIND") actions.push(["Update branch", "git-pull-request", "update"]);
   if (!pr.blocker) actions.push(["Merge (squash)…", "git-merge", "merge"]);
-  if (pr.requested && pr.myReview !== "APPROVED") actions.push(["Approve…", "check", "approve"]);
+  if (pr.requested && !pr.draft && pr.myReview !== "APPROVED") actions.push(["Approve…", "check", "approve"]);
   if (failedRuns(pr).length > 0) actions.push(["Re-run failed checks", "refresh", "rerun"]);
   return actions;
 }
@@ -604,6 +607,7 @@ export async function carryOut(pending, repos, runGh = gh) {
   }
   if (pending.kind !== "approve") throw new Error(`Unknown action ${pending.kind} on ${name}.`);
   if (!pr.requested) throw new Error(`${name} is not waiting on your review.`);
+  if (pr.draft) throw new Error(`${name} is a draft; it isn't ready for review.`);
   if (pr.myReview === "APPROVED") throw new Error(`You already approved ${name}.`);
   // Pin the approval to the commit you confirmed, in case someone pushes in the meantime.
   await runGh(["api", "--method", "POST", `repos/${pr.repo}/pulls/${pr.number}/reviews`, "-f", "event=APPROVE", "-f", `commit_id=${pr.head}`]);

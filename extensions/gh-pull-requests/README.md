@@ -34,7 +34,7 @@ and these buttons:
   says it can merge. Otherwise the buttons say why it can't merge yet. It always squashes,
   so in a repository that doesn't allow squash merging, merge on GitHub instead.
 - **Approve…**, for a pull request waiting on your review that you have not approved at its
-  latest commit.
+  latest commit. Not offered for drafts.
 - **Re-run failed checks**, when a GitHub Actions check failed: re-runs the failed jobs of
   the Actions runs behind the pull request's failing checks, and no other runs. Checks from
   other services, and failures past the first 100 checks, can't be re-run from here.

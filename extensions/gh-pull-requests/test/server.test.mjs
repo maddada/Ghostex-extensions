@@ -543,3 +543,26 @@ test("a renamed repo keeps the lookup that worked, even when the failed one came
   const app = groups.filter((g) => g.repo.endsWith("/app"));
   assert.deepEqual(app.map((g) => g.prs.map((pr) => pr.number)), [[5]]);
 });
+
+test("a draft PR is not offered for approval, and carryOut refuses to approve one", async () => {
+  const titles = (pr) => rowFor(pr).menu.map((item) => item.title);
+  assert.ok(!titles({ ...toPr(node({ isDraft: true })), requested: true }).includes("Approve…"));
+  const draft = fakeGh({ repo: [node({ isDraft: true })], review: [node({ isDraft: true })] });
+  await assert.rejects(carryOut({ kind: "approve", repo: "o/r", number: 7, head: HEAD }, REPOS, draft.gh), /draft/);
+  assert.equal(draft.calls.length, 0);
+});
+
+test("projectRepos looks up project remotes in parallel and still keeps the first project's name", async () => {
+  let running = 0;
+  let most = 0;
+  const remoteOf = async (path) => {
+    running++;
+    most = Math.max(most, running);
+    await new Promise((resolve) => setTimeout(resolve, path === "/a" ? 10 : 1));
+    running--;
+    return "git@github.com:o/r.git";
+  };
+  const repos = await projectRepos([{ title: "First", path: "/a" }, { title: "Second", path: "/b" }, { title: "Third", path: "/c" }], remoteOf);
+  assert.ok(most > 1);
+  assert.deepEqual(repos, [{ repo: "o/r", title: "First" }]);
+});
