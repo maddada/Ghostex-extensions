@@ -3,7 +3,7 @@
   "name": "mobile-pane-plugin",
   "title": "Mobile Pane",
   "description": "Mirror and control Android devices, Android emulators and iOS Simulators in a Ghostex view.",
-  "version": "0.9.5",
+  "version": "0.9.8",
   "author": "Afiv Dicky Efendy",
   "icon": "icon.svg",
   "categories": [

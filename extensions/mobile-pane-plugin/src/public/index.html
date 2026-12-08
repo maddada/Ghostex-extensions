@@ -5,20 +5,43 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mobile Pane</title>
 <style>
-  :root { --bg: #f4f4f5; --fg: #18181b; --muted: #71717a; --bar: #ffffff; --line: #e4e4e7; --bad: #b91c1c; --focus: #2563eb; }
-  @media (prefers-color-scheme: dark) { :root { --bg: #0e0e10; --fg: #f4f4f5; --muted: #a1a1aa; --bar: #18181b; --line: #27272a; --bad: #f87171; --focus: #60a5fa; } }
+  :root { --bg: #f4f4f5; --fg: #18181b; --muted: #71717a; --bar: #ffffff; --line: #e4e4e7; --bad: #b91c1c; --focus: #2563eb; --good: #16a34a; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #0e0e10; --fg: #f4f4f5; --muted: #a1a1aa; --bar: #18181b; --line: #27272a; --bad: #f87171; --focus: #60a5fa; --good: #4ade80; } }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
   body { display: flex; flex-direction: column; background: var(--bg); color: var(--fg); font: 13px/1.4 system-ui, sans-serif; }
-  header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px; background: var(--bar); border-bottom: 1px solid var(--line); }
+  header { display: flex; flex-wrap: nowrap; gap: 6px; align-items: center; padding: 6px 8px; background: var(--bar); border-bottom: 1px solid var(--line); container-type: inline-size; }
   select, button { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
   select { max-width: 100%; }
   button { min-width: 30px; }
-  .group { display: flex; gap: 4px; }
-  body[data-platform="ios"] [data-only="android"], body[data-platform="android"] [data-only="ios"], body:not([data-platform]) .group { display: none; }
+  body[data-platform="ios"] [data-only="android"], body[data-platform="android"] [data-only="ios"], body:not([data-platform]) #keys { display: none; }
+  body[data-platform="ios"] #keys [data-only="android"] + .btn { border-left: 0; }
   #status { color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
   #status.bad { color: var(--bad); }
   #hud { margin-left: auto; color: var(--muted); font: 12px ui-monospace, monospace; white-space: nowrap; }
+  /* ===== Button redesign · pieces 0–2 =========================================
+     Shared buttons/icons (0), toolbar skeleton (1), device keys (2).
+     Piece 3 (device switcher), 4 (⋯ menu), 5 (status strip) and 6 (Run panel)
+     each add their own commented section further down; keep them separate. */
+  svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; min-width: 0; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); white-space: nowrap; flex: none; font-size: 13px; }
+  .btn.icon { width: 28px; padding: 0; justify-content: center; }
+  .btn.primary { background: var(--focus); border-color: var(--focus); color: #fff; }
+  .btn[aria-pressed="true"] { border-color: var(--focus); color: var(--focus); }
+  .seg { display: inline-flex; flex: none; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .seg .btn { border: 0; border-radius: 0; background: transparent; }
+  .seg .btn + .btn { border-left: 1px solid var(--line); }
+  /* 1. Toolbar skeleton: one row, switcher shrinks with an ellipsis. */
+  header .spacer { flex: 1; min-width: 4px; }
+  #deviceSwitch { flex: 0 1 auto; min-width: 0; justify-content: flex-start; }
+  #deviceSwitch .name { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  #deviceSwitch .kind { color: var(--muted); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--good); flex: none; }
+  @container (max-width: 419px) {
+    #runToggle { width: 28px; padding: 0; justify-content: center; }
+    #runToggle .label { display: none; }
+    #deviceSwitch .kind { display: none; }
+  }
   #stage { flex: 1; min-height: 0; display: grid; place-items: center; container-type: size; }
   /* Device frame. Our own for every device: the streams carry only the screen (headless emulator,
      simulator framebuffer), never an emulator skin. .device is fitted into the stage with container
@@ -79,53 +102,152 @@
   #runLog { flex: 1 1 60px; min-height: 60px; margin: 0; padding: 8px 12px; overflow: auto; font: 12px/1.35 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); }
   #runLog .err { color: var(--bad); }
   #runLog .info { color: var(--muted); }
+  /* ===== Button redesign · piece 3: device switcher ==========================
+     #devicesPanel is the switcher menu: Running (with ↻), Start a device, then
+     the collapsed Wi-Fi block and the idle-shutdown setting. */
+  #devicesPanel { inset: 44px auto auto 8px; }
+  #devicesPanel h2 { display: flex; align-items: center; gap: 6px; }
+  #devicesPanel h2 .btn { margin-left: auto; height: 22px; width: 22px; }
+  #devicesPanel .runRow { display: flex; align-items: center; gap: 4px; }
+  #devicesPanel .runRow + .runRow { border-top: 1px solid var(--line); }
+  #devicesPanel .runRow .btn { flex: none; height: 24px; width: 24px; }
+  #devicesPanel .row.run { flex: 1; min-width: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  #devicesPanel .row.run:hover:not(:disabled) { background: color-mix(in srgb, var(--focus) 10%, transparent); }
+  #devicesPanel .row.run.sel { background: color-mix(in srgb, var(--focus) 16%, transparent); }
+  #devicesPanel .row.run:disabled { cursor: default; opacity: 0.55; }
+  #devicesPanel .row.run small { display: block; color: var(--muted); font-size: 12px; }
+  #devicesPanel .row.run:disabled .dot { background: var(--muted); }
+  #wifiToggle { display: flex; align-items: center; width: calc(100% - 12px); margin: 6px; padding: 6px; border: 0; border-radius: 6px; background: none; color: var(--fg); text-align: left; }
+  #wifiToggle:hover { background: color-mix(in srgb, var(--focus) 10%, transparent); }
+  #wifiToggle[aria-expanded="true"] { color: var(--muted); }
+  #wifiBlock { border-top: 1px solid var(--line); }
+  /* ===== Button redesign · piece 4: ⋯ menu ================================= */
+  #moreMenu { position: fixed; inset: 44px 8px auto auto; margin: 0; width: 260px; padding: 6px; background: var(--bar); color: var(--fg); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.25); }
+  #moreMenu button { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; height: auto; padding: 6px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; }
+  #moreMenu button:hover:not(:disabled) { background: color-mix(in srgb, var(--focus) 10%, transparent); }
+  #moreMenu button:disabled { opacity: 0.45; }
+  #moreMenu .chk { width: 20px; text-align: center; color: var(--focus); visibility: hidden; flex: none; }
+  #moreMenu [aria-pressed="true"] .chk { visibility: visible; }
+  #moreMenu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
+  #moreMenu .hint { margin: 0; padding: 6px 6px 6px 34px; color: var(--muted); font-size: 12px; }
+  /* ===== Button redesign · piece 5: status strip =============================
+     Messages and stream numbers move under the stage: one 20px line, ellipsized,
+     red when bad, hidden while both are empty. */
+  #statusStrip { display: flex; gap: 8px; align-items: center; height: 20px; padding: 0 10px; font-size: 11px; color: var(--muted); background: var(--bar); border-top: 1px solid var(--line); }
+  #statusStrip:not(:has(#status:not(:empty), #hud:not(:empty))) { display: none; }
+  #status { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #status.bad { color: var(--bad); }
+  #hud { flex: none; margin-left: auto; font: 11px/1 ui-monospace, monospace; white-space: nowrap; }
+  /* ===== Button redesign · piece 6: Run panel ===============================
+     The Run bar keeps Run / Stop / hot reload one click away when the panel is
+     collapsed; labels become icons under 420px. The device is named once, only
+     when the job's target differs from the shown one. Clear sits inside the log. */
+  #runPanel { container-type: inline-size; }
+  #runBar .spacer { flex: 1; min-width: 4px; }
+  #runBarStatus { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #runBarStatus .proj { font-weight: 600; color: var(--fg); }
+  #runBar .phase { display: inline-flex; align-items: center; gap: 5px; flex: none; font-size: 12px; color: var(--muted); white-space: nowrap; }
+  #runBar .phase .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--good); flex: none; }
+  #runBar .phase.bad .dot { background: var(--bad); }
+  #runBar .phase[hidden], #runBar .meta[hidden], #runBar .btn[hidden], #runInstallRow[hidden] { display: none; }
+  #runBar .meta { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+  #runPanel .lbl { flex: none; color: var(--muted); font-size: 12px; }
+  #runInstallRow { gap: 8px; }
+  #runLogWrap { position: relative; display: flex; flex: 1 1 60px; min-height: 60px; }
+  #runLog { flex: 1; min-height: 0; padding-right: 64px; }
+  #runClear { position: absolute; top: 6px; right: 8px; height: 22px; padding: 0 8px; font-size: 11px; }
+  @container (max-width: 419px) {
+    #runBar .btn .label { display: none; }
+    #runBar .btn:not(.icon) { width: 28px; padding: 0; justify-content: center; }
+    #runBar .meta { display: none; }
+  }
 </style>
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M16 5 8 12l8 7z"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/></symbol>
+  <symbol id="i-recents" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+  <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20 4v5h-5"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3 5 14h6l-1 7 8-11h-6z"/></symbol>
+  <symbol id="i-restart" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.6-5.9"/><path d="M4 4v5h5"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18" cy="12" r="1.2"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="m7 14 5-5 5 5"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20 4v5h-5"/></symbol>
+  <symbol id="i-panel" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 14h16"/><path d="m9 17 0 0"/></symbol>
+</svg>
 <header>
-  <select id="targets" aria-label="Device"></select>
-  <button id="refresh" title="Refresh devices" aria-label="Refresh devices">↻</button>
-  <button popovertarget="devicesPanel" title="Start or stop emulators and simulators">Devices</button>
-  <button id="runToggle" aria-expanded="false" aria-controls="runPanel" title="Run a Flutter or Android project on this device">Run</button>
-  <span class="group">
-    <button data-action="back" data-only="android" title="Back (right click)" aria-label="Back">◁</button>
-    <button data-action="home" title="Home" aria-label="Home">○</button>
-    <button data-action="recents" title="Recent apps" aria-label="Recent apps">▢</button>
-    <button data-action="rotate" title="Rotate" aria-label="Rotate">⟳</button>
-    <button id="frame" title="Show a device frame around the screen" aria-pressed="true">Frame</button>
-    <button id="bench" title="Measure input-to-screen latency: opens a test page on the device and taps it 20 times">Bench</button>
+  <button id="deviceSwitch" class="btn" popovertarget="devicesPanel" title="Switch or start a device">
+    <span class="dot" id="switchDot" hidden></span>
+    <span class="name" id="switchName">No device</span>
+    <span class="kind" id="switchKind" hidden></span>
+    <svg class="i" aria-hidden="true"><use href="#i-down"/></svg>
+  </button>
+  <span class="seg" id="keys">
+    <button class="btn icon" data-action="back" data-only="android" title="Back (right click)" aria-label="Back"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button>
+    <button class="btn icon" data-action="home" title="Home" aria-label="Home"><svg class="i" aria-hidden="true"><use href="#i-home"/></svg></button>
+    <button class="btn icon" data-action="recents" title="Recent apps" aria-label="Recent apps"><svg class="i" aria-hidden="true"><use href="#i-recents"/></svg></button>
+    <button class="btn icon" data-action="rotate" title="Rotate" aria-label="Rotate"><svg class="i" aria-hidden="true"><use href="#i-rotate"/></svg></button>
   </span>
-  <span id="status">Loading devices…</span>
-  <span id="hud"></span>
+  <span class="spacer"></span>
+  <button id="runToggle" class="btn" aria-expanded="false" aria-pressed="false" aria-controls="runPanel" title="Show or hide the App panel">
+    <svg class="i" aria-hidden="true"><use href="#i-panel"/></svg><span class="label">App</span>
+  </button>
+  <button id="moreButton" class="btn icon" popovertarget="moreMenu" aria-haspopup="menu" aria-controls="moreMenu" title="More" aria-label="More"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
 </header>
 <main id="stage"></main>
+<div id="statusStrip">
+  <span id="status">Loading devices…</span>
+  <span id="hud"></span>
+</div>
 <section id="runPanel" hidden></section>
 <div id="devicesPanel" popover>
-  <h2>Android phones over Wi-Fi</h2>
-  <div class="wifiBar">
-    <button id="qrStart">Pair with QR</button>
-    <button id="codeToggle" aria-expanded="false" aria-controls="codeForm">Pair with code</button>
-  </div>
-  <div id="qrBox" hidden>
-    <div id="qrImg"></div>
-    <ol>
-      <li>On the phone: Settings › Developer options › Wireless debugging (same Wi-Fi as this Mac).</li>
-      <li>Tap Pair device with QR code and scan this.</li>
-    </ol>
-    <p id="qrStatus" role="status"></p>
-    <button id="qrCancel">Cancel</button>
-  </div>
-  <form id="codeForm" hidden>
-    <select id="pairTarget" aria-label="Phone showing a pairing code"></select>
-    <input id="pairAddress" placeholder="IP address:port, from the phone" aria-label="IP address and port" autocomplete="off" spellcheck="false">
-    <input id="pairCode" placeholder="6-digit code" aria-label="Pairing code" inputmode="numeric" maxlength="6" autocomplete="off">
-    <button id="pairSubmit">Pair &amp; connect</button>
-    <p>On the phone: Wireless debugging › Pair device with pairing code. Leave the code empty to connect an already paired phone by the IP address &amp; Port on its Wireless debugging screen.</p>
-  </form>
-  <p id="wifiError" class="error" role="alert" hidden></p>
-  <div id="wifiList"></div>
+  <h2>Running
+    <button id="refresh" class="btn icon" title="Refresh devices" aria-label="Refresh devices"><svg class="i" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+  </h2>
+  <div id="runningList"></div>
+  <h2>Start a device</h2>
   <div id="emuList"></div>
+  <button id="wifiToggle" type="button" aria-expanded="false" aria-controls="wifiBlock">Add a phone over Wi-Fi…</button>
+  <div id="wifiBlock" hidden>
+    <div class="wifiBar">
+      <button id="qrStart">Pair with QR</button>
+      <button id="codeToggle" aria-expanded="false" aria-controls="codeForm">Pair with code</button>
+    </div>
+    <div id="qrBox" hidden>
+      <div id="qrImg"></div>
+      <ol>
+        <li>On the phone: Settings › Developer options › Wireless debugging (same Wi-Fi as this Mac).</li>
+        <li>Tap Pair device with QR code and scan this.</li>
+      </ol>
+      <p id="qrStatus" role="status"></p>
+      <button id="qrCancel">Cancel</button>
+    </div>
+    <form id="codeForm" hidden>
+      <select id="pairTarget" aria-label="Phone showing a pairing code"></select>
+      <input id="pairAddress" placeholder="IP address:port, from the phone" aria-label="IP address and port" autocomplete="off" spellcheck="false">
+      <input id="pairCode" placeholder="6-digit code" aria-label="Pairing code" inputmode="numeric" maxlength="6" autocomplete="off">
+      <button id="pairSubmit">Pair &amp; connect</button>
+      <p>On the phone: Wireless debugging › Pair device with pairing code. Leave the code empty to connect an already paired phone by the IP address &amp; Port on its Wireless debugging screen.</p>
+    </form>
+    <p id="wifiError" class="error" role="alert" hidden></p>
+    <div id="wifiList"></div>
+  </div>
   <label class="setting"><input type="checkbox" id="shutdownIdle"> Shut down emulators when a project is done</label>
+</div>
+<div id="moreMenu" popover role="menu" aria-label="More">
+  <button id="frame" type="button" role="menuitemcheckbox" aria-checked="true" aria-pressed="true" title="Show a device frame around the screen">
+    <span class="chk" aria-hidden="true">✓</span> Device frame
+  </button>
+  <button id="bench" type="button" role="menuitem" title="Measure input-to-screen latency: opens a test page on the device and taps it 20 times">
+    <span class="chk" aria-hidden="true"></span> Measure input latency…
+  </button>
+  <hr>
+  <p class="hint" data-only="android">Right click · Back</p>
+  <p class="hint">Option+drag · Pinch</p>
 </div>
 <textarea id="ime" aria-label="Keyboard input for the device" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
 <script type="module">
@@ -146,6 +268,13 @@ function setStatus(text, bad = false) {
   $("status").textContent = text;
   $("status").className = bad ? "bad" : "";
 }
+// Piece 5: the single-line status strip shows the full message on hover.
+{
+  const status = $("status");
+  status.title = status.textContent;
+  new MutationObserver(() => { status.title = status.textContent; })
+    .observe(status, { childList: true, characterData: true, subtree: true });
+}
 
 /** Binary messages go to the device; JSON strings are requests for the server. */
 function send(buf) {
@@ -155,22 +284,80 @@ const request = (obj) => send(JSON.stringify(obj));
 
 // ---- targets & stream --------------------------------------------------------
 
+/** Every device the switcher can show: adb devices and booted/booting simulators. */
+function toTargets(devices, sims) {
+  return [
+    ...devices.map((d) => ({ key: `android:${d.serial}`, kind: "android", id: d.serial, short: d.model || d.serial, label: `${d.model} (${d.serial})`, ready: d.state === "device", note: d.state })),
+    ...sims.filter((s) => s.state !== "stopped").map((s) => ({ key: `ios:${s.udid}`, kind: "ios", id: s.udid, short: s.name, label: `${s.name} (${s.runtime})`, ready: s.state === "running", note: s.state })),
+  ];
+}
+
+/** The Running section of the switcher menu: click a ready row to show that device.
+    Emulators and Simulators get their own Stop, which must not switch to that device. */
+let runningSig = "";
+function renderRunning(targets, shownKey) {
+  // The panel polls every second; rebuilding identical rows would swallow clicks mid-press.
+  const sig = JSON.stringify([targets, shownKey]);
+  if (sig === runningSig) return;
+  runningSig = sig;
+  if (!targets.length) {
+    $("runningList").replaceChildren(Object.assign(document.createElement("p"), { textContent: "No device running. Start one below, add a phone over Wi-Fi, or plug in a phone and refresh." }));
+    return;
+  }
+  $("runningList").replaceChildren(...targets.map((t) => {
+    const wrap = document.createElement("div");
+    wrap.className = "runRow";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `row run${t.key === shownKey ? " sel" : ""}`;
+    button.disabled = !t.ready;
+    const name = Object.assign(document.createElement("span"), { className: "name", textContent: t.short });
+    name.append(Object.assign(document.createElement("small"), {
+      textContent: `${t.kind === "ios" ? "iOS" : "Android"} · ${t.ready ? (t.key === shownKey ? "showing" : "running") : t.note}`,
+    }));
+    button.append(Object.assign(document.createElement("span"), { className: "dot" }), name);
+    if (t.ready) button.onclick = () => {
+      $("devicesPanel").hidePopover();
+      loadTargets(t.key).catch((e) => setStatus(e.message, true));
+    };
+    wrap.append(button);
+    // Only emulators and Simulators can be stopped; physical phones never show this.
+    const stopRequest = t.kind === "ios" ? ["/sims/shutdown", { udid: t.id }]
+      : /^emulator-\d+$/.test(t.id) ? ["/avds/stop", { serial: t.id }] : null;
+    if (stopRequest) {
+      const stopButton = document.createElement("button");
+      stopButton.type = "button";
+      stopButton.className = "btn icon";
+      stopButton.title = `Stop ${t.short}`;
+      stopButton.setAttribute("aria-label", `Stop ${t.short}`);
+      stopButton.innerHTML = '<svg class="i" aria-hidden="true"><use href="#i-stop"/></svg>';
+      stopButton.onclick = async () => {
+        stopButton.disabled = true;
+        try {
+          await stopTarget(t.key, () => postJson(...stopRequest));
+        } catch (e) {
+          setStatus(e.message, true);
+          stopButton.disabled = false;
+        }
+      };
+      wrap.append(stopButton);
+    }
+    return wrap;
+  }));
+}
+
 async function loadTargets(preferKey) {
   const [devices, sims] = await Promise.all([fetch("/devices").then((r) => r.json()), fetch("/sims").then((r) => r.json())]);
-  const targets = [
-    ...devices.map((d) => ({ key: `android:${d.serial}`, kind: "android", id: d.serial, label: `${d.model} (${d.serial})`, ready: d.state === "device", note: d.state })),
-    ...sims.filter((s) => s.state !== "stopped").map((s) => ({ key: `ios:${s.udid}`, kind: "ios", id: s.udid, label: `${s.name} (${s.runtime})`, ready: s.state === "running", note: s.state })),
-  ];
-  $("targets").replaceChildren(...targets.map((t) => new Option(`${t.label}${t.ready ? "" : ` · ${t.note}`}`, t.key)));
+  const targets = toTargets(devices, sims);
   const ready = targets.filter((t) => t.ready);
+  const pick = ready.find((t) => t.key === preferKey) ?? ready.find((t) => t.key === current?.key) ?? ready[0];
+  renderRunning(targets, pick?.key);
   if (!ready.length) {
     stop();
-    setStatus("No device running. Start one from Devices, connect a phone over Wi-Fi there, or plug in a phone and ↻.");
+    setStatus("No device running. Start one from the device menu, connect a phone over Wi-Fi there, or plug in a phone and refresh.");
     if (!$("devicesPanel").matches(":popover-open")) $("devicesPanel").showPopover();
     return;
   }
-  const pick = ready.find((t) => t.key === preferKey) ?? ready.find((t) => t.key === current?.key) ?? ready[0];
-  $("targets").value = pick.key;
   if (pick.key !== current?.key || !worker) start(pick);
 }
 
@@ -183,6 +370,10 @@ function stop() {
   delete document.body.dataset.platform;
   stage.replaceChildren();
   $("hud").textContent = "";
+  $("switchName").textContent = "No device";
+  $("switchDot").hidden = true;
+  $("switchKind").hidden = true;
+  $("deviceSwitch").title = "Switch or start a device";
 }
 
 let streamOpts = {}; // { transport, video, maxSize } of the running stream
@@ -191,6 +382,11 @@ function start(target, opts = {}) {
   stop();
   current = target;
   document.body.dataset.platform = target.kind;
+  $("switchName").textContent = target.short ?? target.label;
+  $("switchDot").hidden = false;
+  $("switchKind").textContent = target.kind === "ios" ? "iOS" : "Android";
+  $("switchKind").hidden = false;
+  $("deviceSwitch").title = `Switch or start a device · ${target.label}`;
   setStatus(`Connecting to ${target.label}…`);
   // A canvas can only be transferred once, so every stream gets a fresh one.
   canvas = document.createElement("canvas");
@@ -244,7 +440,7 @@ function start(target, opts = {}) {
     } else if (data.type === "closed") {
       worker?.terminate(); // ↻ or picking the device starts it again
       worker = null;
-      setStatus("Stream closed. Pick the device or ↻ to reconnect.", true);
+      setStatus("Stream closed. Reconnect from the device menu.", true);
     }
   };
   worker.postMessage({ type: "start", url: `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/video?${query}`, canvas: offscreen }, [offscreen]);
@@ -313,20 +509,20 @@ async function stopTarget(key, doStop) {
 }
 
 function renderPanel(avds, sims) {
-  const heading = (t) => Object.assign(document.createElement("h2"), { textContent: t });
   const note = (t) => Object.assign(document.createElement("p"), { textContent: t });
-  const items = [heading("Android emulators")];
-  if (!avds.length) items.push(note("None. Create one in Android Studio › Device Manager."));
+  const items = [];
+  if (!avds.length) items.push(note("No Android emulator. Create one in Android Studio › Device Manager."));
   for (const a of avds) {
+    if (a.state === "running") continue; // running ones stop from their Running row
     items.push(row(a.name.replaceAll("_", " "), stateLabel(a), !!a.error, a.state === "stopped" ? "Start" : "Stop", () =>
       a.state === "stopped"
         ? ((waitingFor = `avd:${a.name}`), postJson("/avds/start", { name: a.name }))
         : stopTarget(`android:${a.serial}`, () => postJson("/avds/stop", { serial: a.serial })),
     ));
   }
-  items.push(heading("iOS Simulators"));
-  if (!sims.length) items.push(note("None (needs macOS with Xcode)."));
+  if (!sims.length) items.push(note("No iOS Simulator (needs macOS with Xcode)."));
   for (const s of sims) {
+    if (s.state === "running") continue; // running ones stop from their Running row
     items.push(row(`${s.name} · ${s.runtime}`, stateLabel(s), !!s.error, s.state === "stopped" ? "Start" : "Stop", () =>
       s.state === "stopped"
         ? ((waitingFor = `ios:${s.udid}`), postJson("/sims/boot", { udid: s.udid }))
@@ -338,9 +534,10 @@ function renderPanel(avds, sims) {
 
 async function refreshPanel() {
   clearTimeout(panelTimer);
-  const [avds, sims, wifi] = await Promise.all(["/avds", "/sims", "/wifi"].map((p) => fetch(p).then((r) => r.json())));
+  const [avds, sims, wifi, devices] = await Promise.all(["/avds", "/sims", "/wifi", "/devices"].map((p) => fetch(p).then((r) => r.json())));
   renderPanel(avds, sims);
   await renderWifi(wifi);
+  renderRunning(toTargets(devices, sims), current?.key);
   let readyKey = null;
   if (waitingFor?.startsWith("avd:")) {
     const a = avds.find((x) => `avd:${x.name}` === waitingFor && x.state === "running");
@@ -480,6 +677,11 @@ $("codeForm").onsubmit = async (e) => {
 };
 
 $("devicesPanel").addEventListener("toggle", (e) => e.newState === "open" && refreshPanel().catch((err) => setStatus(err.message, true)));
+// "Add a phone over Wi-Fi…" unfolds the pairing block (QR, code, restart adb, phone list).
+$("wifiToggle").onclick = () => {
+  $("wifiBlock").hidden = !$("wifiBlock").hidden;
+  $("wifiToggle").setAttribute("aria-expanded", String(!$("wifiBlock").hidden));
+};
 // Stored by the server (the agent CLI reads it too), not in localStorage.
 fetch("/settings").then((r) => r.json()).then((s) => ($("shutdownIdle").checked = s.shutdownIdle), () => {});
 $("shutdownIdle").onchange = (e) => postJson("/settings", { shutdownIdle: e.target.checked }).catch((err) => { e.target.checked = !e.target.checked; setStatus(err.message, true); });
@@ -493,6 +695,9 @@ let frameOn = true;
 try { frameOn = localStorage.getItem("mobile-pane.frame") !== "off"; } catch {}
 
 function layoutDevice() {
+  // The frame button is menu state, so keep it in sync even before a stream exists.
+  $("frame").setAttribute("aria-pressed", String(frameOn));
+  $("frame").setAttribute("aria-checked", String(frameOn));
   const device = canvas?.parentElement;
   if (!device || !video) return;
   const spec = current.kind === "ios" ? (/iPad/i.test(current.label) ? FRAMES.ipad : FRAMES.iphone) : FRAMES.android;
@@ -507,14 +712,15 @@ function layoutDevice() {
   device.style.setProperty("--outer-r", `${(spec.radius * (1 - 2 * f) + f) * 100}cqmin`);
   device.classList.toggle("landscape", !portrait);
   device.classList.toggle("bare", !frameOn);
-  $("frame").setAttribute("aria-pressed", String(frameOn));
 }
 
 $("frame").onclick = () => {
   frameOn = !frameOn;
   try { localStorage.setItem("mobile-pane.frame", frameOn ? "on" : "off"); } catch {}
   layoutDevice();
+  $("moreMenu").hidePopover();
 };
+layoutDevice(); // show the stored frame setting before the first stream
 
 /** Pointer position → video-frame pixels (the canvas is exactly the screen; the letterbox math is kept for safety). */
 function toVideo(e, clamp) {
@@ -784,9 +990,11 @@ async function runBench(taps = 20) {
   }
 }
 
-$("bench").onclick = () => runBench();
+$("bench").onclick = () => {
+  $("moreMenu").hidePopover();
+  runBench();
+};
 document.querySelectorAll("[data-action]").forEach((b) => (b.onclick = () => ACTIONS[b.dataset.action]()));
-$("targets").onchange = () => loadTargets($("targets").value).catch((e) => setStatus(e.message, true));
 $("refresh").onclick = () => loadTargets().catch((e) => setStatus(e.message, true));
 // Hidden pane: stop decoding but keep the connection; on return ask for a keyframe.
 document.addEventListener("visibilitychange", () => worker?.postMessage({ type: document.hidden ? "pause" : "resume" }));

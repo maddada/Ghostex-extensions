@@ -103,11 +103,41 @@ export function initRun({ getTarget }) {
   // ---- skeleton ----------------------------------------------------------------
   panel.setAttribute("aria-label", "Run a project");
 
+  const icon = (name) => `<svg class="i" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+  const barName = Object.assign(document.createElement("span"), { className: "proj" });
+  const barType = Object.assign(document.createElement("span"), { className: "meta" });
   const barStatus = Object.assign(document.createElement("span"), { id: "runBarStatus" });
-  const collapseButton = Object.assign(document.createElement("button"), { id: "runCollapse", type: "button" });
+  barStatus.append(barName, barType);
+
+  const phase = Object.assign(document.createElement("span"), { id: "runPhase", className: "phase", hidden: true });
+  phase.append(Object.assign(document.createElement("span"), { className: "dot" }));
+  const phaseValue = Object.assign(document.createElement("span"), { id: "runPhaseText" });
+  phase.append(phaseValue);
+
+  const device = Object.assign(document.createElement("span"), { className: "meta", hidden: true });
+  const spacer = Object.assign(document.createElement("span"), { className: "spacer" });
+
+  const runButton = Object.assign(document.createElement("button"), {
+    id: "runRun", type: "button", className: "btn primary", title: "Build and run on this device", innerHTML: icon("play"),
+  });
+  const runLabel = Object.assign(document.createElement("span"), { className: "label", textContent: "Run" });
+  runButton.append(runLabel);
+
+  const barButton = (id, name, title, extra = {}) => {
+    const button = Object.assign(document.createElement("button"), {
+      id, type: "button", className: "btn icon", title, innerHTML: icon(name), ...extra,
+    });
+    button.setAttribute("aria-label", title);
+    return button;
+  };
+  const stopButton = barButton("runStop", "stop", "Stop", { disabled: true });
+  const reloadButton = barButton("runReload", "bolt", "Hot reload", { hidden: true });
+  const restartButton = barButton("runRestart", "restart", "Hot restart", { hidden: true });
+  const collapseButton = barButton("runCollapse", "down", "Collapse run panel");
+
   const bar = document.createElement("div");
   bar.id = "runBar";
-  bar.append(barStatus, collapseButton);
+  bar.append(barStatus, phase, device, spacer, runButton, stopButton, reloadButton, restartButton, collapseButton);
 
   const pathInput = document.createElement("input");
   pathInput.id = "runPath";
@@ -133,9 +163,10 @@ export function initRun({ getTarget }) {
   projectInfo.className = "projectInfo";
   projectInfo.append(projectLabel, refreshButton, changeButton);
 
+  const pathLabel = Object.assign(document.createElement("span"), { className: "lbl", textContent: "Project" });
   const pathRow = document.createElement("div");
   pathRow.className = "row";
-  pathRow.append(pathInput, datalist, openButton, projectInfo);
+  pathRow.append(pathLabel, pathInput, datalist, openButton, projectInfo);
 
   const note = Object.assign(document.createElement("p"), { id: "runNote", className: "meta", role: "status", hidden: true });
   const error = Object.assign(document.createElement("p"), { id: "runError", className: "error", role: "alert", hidden: true });
@@ -143,26 +174,29 @@ export function initRun({ getTarget }) {
   const options = document.createElement("div");
   options.id = "runOptions";
   options.className = "row";
+  const label = (value) => Object.assign(document.createElement("span"), { className: "lbl", textContent: value });
 
-  const runButton = Object.assign(document.createElement("button"), { id: "runRun", textContent: "Run" });
-  const stopButton = Object.assign(document.createElement("button"), { id: "runStop", textContent: "Stop" });
-  const reloadButton = Object.assign(document.createElement("button"), { id: "runReload", textContent: "Hot reload", hidden: true });
-  const restartButton = Object.assign(document.createElement("button"), { id: "runRestart", textContent: "Hot restart", hidden: true });
-  const installNote = Object.assign(document.createElement("span"), { id: "runInstallNote", className: "meta", hidden: true });
-  const installButton = Object.assign(document.createElement("button"), { id: "runInstall", hidden: true });
-  const phase = Object.assign(document.createElement("span"), { id: "runPhase", className: "phase" });
-  const device = Object.assign(document.createElement("span"), { id: "runDevice", className: "meta" });
-  const clearButton = Object.assign(document.createElement("button"), { id: "runClear", textContent: "Clear", title: "Clear the log view (the server keeps it)" });
+  const installNote = Object.assign(document.createElement("span"), { id: "runInstallNote", className: "meta" });
+  const installButton = Object.assign(document.createElement("button"), { id: "runInstall" });
+  const installRow = document.createElement("div");
+  installRow.id = "runInstallRow";
+  installRow.className = "row";
+  installRow.hidden = true;
+  installRow.append(installNote, installButton);
 
-  const actions = document.createElement("div");
-  actions.className = "row";
-  actions.append(runButton, stopButton, reloadButton, restartButton, installNote, installButton, phase, device, clearButton);
+  const clearButton = Object.assign(document.createElement("button"), {
+    id: "runClear", type: "button", className: "btn", textContent: "Clear", title: "Clear the log view (the server keeps it)",
+  });
 
   const log = Object.assign(document.createElement("pre"), { id: "runLog" });
   log.setAttribute("aria-label", "Run output");
   log.setAttribute("tabindex", "0");
 
-  panel.replaceChildren(bar, pathRow, note, error, options, actions, log);
+  const logWrap = document.createElement("div");
+  logWrap.id = "runLogWrap";
+  logWrap.append(log, clearButton);
+
+  panel.replaceChildren(bar, pathRow, note, error, installRow, options, logWrap);
 
   // ---- helpers -----------------------------------------------------------------
   let noteText = "";
@@ -267,7 +301,7 @@ export function initRun({ getTarget }) {
     const last = recentLast();
     const wanted = preferred?.installTask ?? last?.installTask ?? null;
     select.value = list.some((variant) => variant.installTask === wanted) ? wanted : list[0].installTask;
-    options.append(select);
+    options.append(label("Variant"), select);
   }
 
   function renderFlutter(preferred) {
@@ -338,8 +372,18 @@ export function initRun({ getTarget }) {
       });
     }
 
-    const order = [presetSelect, flavorSelect, modeSelect, targetSelect, argsInput];
-    options.append(...order.filter((field) => !field.hidden));
+    const order = [
+      [label("Preset"), presetSelect],
+      [label("Flavor"), flavorSelect],
+      [label("Mode"), modeSelect],
+      [label("Entry"), targetSelect],
+      [null, argsInput],
+    ];
+    for (const [lab, field] of order) {
+      if (field.hidden) continue;
+      if (lab) options.append(lab);
+      options.append(field);
+    }
   }
 
   function renderOptions(preferred = null) {
@@ -359,9 +403,7 @@ export function initRun({ getTarget }) {
     changeButton.hidden = !project;
     changeButton.textContent = editingPath ? "Cancel" : "Change";
     changeButton.title = editingPath ? "Keep the current project" : "Open a different project folder";
-    const type = project?.type === "flutter" ? "Flutter" : "Android (Gradle)";
-    const sdk = project?.type === "flutter" && project.flutterSdk?.pinned ? ` ${project.flutterSdk.pinned}` : "";
-    projectLabel.textContent = project ? `${project.name} · ${type}${sdk}` : "";
+    projectLabel.textContent = project?.path ?? "";
     projectLabel.title = project?.path ?? "";
     renderControls();
   }
@@ -377,9 +419,9 @@ export function initRun({ getTarget }) {
     collapsed = Boolean(value);
     panel.classList.toggle("collapsed", collapsed);
     collapseButton.setAttribute("aria-expanded", String(!collapsed));
-    collapseButton.setAttribute("aria-label", collapsed ? "Show run panel" : "Hide run panel");
+    collapseButton.setAttribute("aria-label", collapsed ? "Expand run panel" : "Collapse run panel");
     collapseButton.title = collapsed ? "Expand run panel" : "Collapse run panel (keeps running)";
-    collapseButton.textContent = collapsed ? "▴ Show" : "▾ Hide";
+    collapseButton.innerHTML = icon(collapsed ? "up" : "down");
     if (persist) {
       try { localStorage.setItem("mobile-pane.runCollapsed", collapsed ? "1" : "0"); } catch {}
     }
@@ -400,7 +442,9 @@ export function initRun({ getTarget }) {
     else if (opening) title = "Reading variants…";
     runButton.disabled = Boolean(title);
     runButton.title = title || "Build and run on this device";
-    runButton.textContent = isActive(job) && job.kind !== "install" ? "Run again" : "Run";
+    const runText = isActive(job) && job.kind !== "install" ? "Run again" : "Run";
+    runLabel.textContent = runText;
+    runButton.setAttribute("aria-label", runText);
 
     stopButton.disabled = !isActive(job);
 
@@ -410,20 +454,25 @@ export function initRun({ getTarget }) {
     reloadButton.disabled = !job?.canReload;
     restartButton.disabled = !job?.canReload;
 
-    installNote.hidden = !missing;
-    installButton.hidden = !missing;
+    installRow.hidden = !missing;
     if (missing) {
       installNote.textContent = `Flutter ${project.flutterSdk.pinned} is not installed.`;
       installButton.textContent = `Install Flutter ${project.flutterSdk.pinned}`;
       installButton.disabled = isActive(job);
     }
 
-    const phaseText = job ? (job.error ? `${job.phase} · ${job.error}` : job.phase) : project ? "Ready" : "";
-    const deviceText = job?.kind === "install" ? "on this Mac" : job ? `on ${deviceLabel(job.serial)}` : target ? `on ${target.label}` : "";
-    phase.textContent = phaseText;
-    device.textContent = deviceText;
-    const summary = [project?.name, phaseText, deviceText].filter(Boolean).join(" · ");
-    barStatus.textContent = summary || "Run";
+    const type = project ? (project.type === "flutter" ? `Flutter${project.flutterSdk?.pinned ? ` ${project.flutterSdk.pinned}` : ""}` : "Android (Gradle)") : "";
+    barName.textContent = project?.name ?? "Run";
+    barType.textContent = type ? ` · ${type}` : "";
+
+    const phaseLabel = job ? (job.error ? `${job.phase} · ${job.error}` : job.phase) : project ? "Ready" : "";
+    phase.hidden = !phaseLabel;
+    phase.classList.toggle("bad", Boolean(job?.error) || job?.phase === "failed");
+    phaseValue.textContent = phaseLabel;
+
+    const showDevice = Boolean(job && job.kind !== "install" && job.serial && job.serial !== target?.id);
+    device.hidden = !showDevice;
+    device.textContent = showDevice ? `on ${deviceLabel(job.serial)}` : "";
   }
 
   // ---- log ---------------------------------------------------------------------
@@ -669,6 +718,7 @@ export function initRun({ getTarget }) {
   function setOpen(value, { persist = true } = {}) {
     panel.hidden = !value;
     toggle.setAttribute("aria-expanded", String(value));
+    toggle.setAttribute("aria-pressed", String(value));
     if (persist) {
       try { localStorage.setItem("mobile-pane.run", value ? "open" : "closed"); } catch {}
     }

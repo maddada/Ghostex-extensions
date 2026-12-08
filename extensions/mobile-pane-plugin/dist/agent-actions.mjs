@@ -2,7 +2,7 @@
 // Coordinates are normalized 0..1 on both platforms; `ui` returns element centers in the same units,
 // so an agent can pass them straight to `tap`.
 import { execFile } from "node:child_process";
-import { mkdir, access } from "node:fs/promises";
+import { mkdir, access, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { androidSdk, listDevices, run, displayRotation } from "./android.mjs";
 import { listSims, simInput, simAccessibility, simPasteboard } from "./ios.mjs";
@@ -34,10 +34,42 @@ async function hold(t, args, dataDir) {
   await acquire(dataDir, t.device, await projectOf(), { wait: args.wait });
 }
 
-/** Opens the Mobile Pane view beside the agent's chat. Fire-and-forget: older Ghostex, no `ghostex` on PATH, a declined toast or no Ghostex session all just do nothing. */
-export function openPane(onDone = () => {}) {
+/**
+ * The session whose chat the pane belongs beside: in a coordinator thread, the coordinator's chat
+ * (the user watches that, not the thread); otherwise the calling session's.
+ */
+function paneSessionRef() {
+  return (process.env.GHOSTEX_COORDINATOR_ROLE === "thread" ? process.env.GHOSTEX_COORDINATOR_SESSION : null) || process.env.GHOSTEX_GLOBAL_SESSION_REF || "";
+}
+
+/**
+ * Opens the Mobile Pane view beside the agent's chat, shown rather than a background tab.
+ * `ghostex extensions open` only adds a background tab (`--background`) or waits on an Open toast
+ * that a thread never shows, and a thread's env names the thread, not the coordinator's chat the
+ * user is watching, so call gxserver's openExtensionView directly with the Ghostex token every
+ * agent session has. Older Ghostex (no token/URL) falls back to the CLI.
+ */
+export async function openPane() {
+  const ref = paneSessionRef();
+  const [projectId, sessionId] = ref.split(":").slice(-2);
+  const base = process.env.GHOSTEX_GXSERVER_BASE_URL || process.env.GHOSTEX_API_URL;
   try {
-    execFile("ghostex", ["extensions", "open", "mobile-pane-plugin", "--background"], { timeout: 5000, stdio: "ignore" }, onDone).on("error", () => {}).unref();
+    let token = process.env.GHOSTEX_API_TOKEN;
+    if (!token && process.env.GHOSTEX_GXSERVER_AUTH_TOKEN_FILE) token = (await readFile(process.env.GHOSTEX_GXSERVER_AUTH_TOKEN_FILE, "utf8")).trim();
+    if (base && token && projectId && sessionId) {
+      const r = await fetch(`${base}/api/openExtensionView`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ protocolVersion: Number(process.env.GHOSTEX_GXSERVER_PROTOCOL_VERSION) || 1, params: { id: "mobile-pane-plugin", projectId, sessionId } }),
+        signal: AbortSignal.timeout(5000),
+      });
+      const answer = await r.json().catch(() => null);
+      if (r.ok && answer?.result?.ok !== false && answer?.result?.shown !== false) return;
+    }
+  } catch {}
+  // Fallback: the CLI asks with a toast (no --background, which would only add a hidden tab).
+  try {
+    execFile("ghostex", ["extensions", "open", "mobile-pane-plugin", ...(ref ? ["--session", ref] : [])], { timeout: 5000, stdio: "ignore" }, () => {}).on("error", () => {}).unref();
   } catch {}
 }
 
@@ -184,7 +216,7 @@ export async function install(args, dataDir) {
   if (typeof path !== "string" || !path.startsWith("/")) throw new Error("path must be an absolute path");
   await access(path);
   await hold(t, args, dataDir);
-  openPane();
+  await openPane();
   if (t.platform === "ios") {
     if (!/\.app\/?$/.test(path)) throw new Error("iOS Simulator installs a built .app folder");
     const r = await run("xcrun", ["simctl", "install", t.device, path], 300000);
@@ -201,7 +233,7 @@ export async function launch(args, dataDir) {
   const t = await target(device);
   if (typeof app !== "string" || !/^[A-Za-z0-9._-]+$/.test(app)) throw new Error("app must be a package name or bundle id");
   await hold(t, args, dataDir);
-  openPane();
+  await openPane();
   if (t.platform === "ios") {
     const r = await run("xcrun", ["simctl", "launch", t.device, app], 60000);
     if (!r.ok) throw new Error(r.stderr || "simctl launch failed");
