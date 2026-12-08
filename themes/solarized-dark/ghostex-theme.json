@@ -1,0 +1,19 @@
+{
+  "$schema": "../../schemas/ghostex-theme.schema.json",
+  "name": "solarized-dark",
+  "kind": "theme",
+  "title": "Solarized Dark",
+  "description": "The classic precision palette on its deep teal base, with a matching terminal palette.",
+  "author": "Cagatay Ünlü",
+  "version": "1.0.0",
+  "categories": [
+    "themes"
+  ],
+  "credits": "Colours from Solarized by Ethan Schoonover (MIT).",
+  "theme": {
+    "mode": "dark",
+    "settings": "theme.json",
+    "artwork": "art.webp",
+    "preview": "preview.webp"
+  }
+}

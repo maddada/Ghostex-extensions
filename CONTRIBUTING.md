@@ -79,3 +79,15 @@ These rules are mandatory for every extension:
 - `dist/`: self-contained, reproducibly generated code Ghostex runs.
 
 Copy only the template you need; do not submit template placeholders unchanged.
+
+## Community themes
+
+Themes are shared through an issue, not a pull request: use **Submit to Community
+themes…** in Ghostex (Settings > Themes > Your themes) or the
+[Community theme issue form](../../issues/new?template=community-theme.yml). See
+"Community themes" in the README for the folder a maintainer makes from it.
+
+Review covers the values (only the look settings in `tooling/theme-settings.mjs`),
+the name and author line, and the right to share any artwork. When a theme's
+colours are another project's, name it and its licence in the manifest's
+`credits`.

@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { validateManifest } from './validate.mjs';
+import { crossThemeErrors, themeDirectories, validateThemeFolder } from './validate-themes.mjs';
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const extensionsRoot = join(repositoryRoot, 'extensions');
@@ -264,6 +265,58 @@ function pinnedV2Entry(entry, mergeDate) {
   }
 }
 
+// One community theme's catalog entry: its manifest, its settings written in (they are small), and
+// its pictures as files of the store release, each with the SHA-256 and size Ghostex checks before
+// it shows or keeps one.
+function themeCatalogEntry(themeDir) {
+  const { errors, manifest, settings, previewPath, artworkPath } = validateThemeFolder(themeDir);
+  if (errors.length > 0) throw new Error(errors.join('\n'));
+  const publish = (path, role) => {
+    const data = readFileSync(path);
+    const extension = path.slice(path.lastIndexOf('.')).toLowerCase();
+    const file = `theme-${manifest.name}-${manifest.version}-${role}${extension}`;
+    writeFileSync(join(outputRoot, file), data);
+    return { file, sha256: createHash('sha256').update(data).digest('hex'), sizeBytes: data.length };
+  };
+  const { $schema: _schema, theme, ...fields } = manifest;
+  return {
+    ...fields,
+    sourceUrl: `${sourceBaseUrl}/${normalizeRelativePath(relative(repositoryRoot, themeDir))}`,
+    theme: {
+      mode: theme.mode,
+      settings,
+      preview: publish(previewPath, 'preview'),
+      ...(artworkPath ? { artwork: publish(artworkPath, 'artwork') } : {}),
+    },
+  };
+}
+
+// catalog-themes.json: the community themes (themes/<id>/), a catalog of its own so the extension
+// stores of every Ghostex, which read only the catalogs above, never see an entry of kind "theme".
+// Ghostex reads it for Settings > Themes > Community themes.
+function buildThemesCatalog(mergeDate) {
+  const themes = themeDirectories().map(themeCatalogEntry);
+  // themes/order.json lists the ids in the order the page shows them; a theme it does not name
+  // follows the listed ones, by id.
+  const orderPath = join(repositoryRoot, 'themes', 'order.json');
+  const order = existsSync(orderPath) ? JSON.parse(readFileSync(orderPath, 'utf8')) : [];
+  if (!Array.isArray(order) || order.some((id) => typeof id !== 'string')) {
+    throw new Error('themes/order.json must be a list of theme ids');
+  }
+  const place = (theme) => (order.includes(theme.name) ? order.indexOf(theme.name) : order.length);
+  themes.sort((a, b) => place(a) - place(b) || a.name.localeCompare(b.name));
+  const ids = new Set();
+  for (const theme of themes) {
+    if (ids.has(theme.name)) throw new Error(`Two themes share the id ${theme.name}`);
+    ids.add(theme.name);
+  }
+  const across = crossThemeErrors(themes.map((theme) => ({ id: theme.name, title: theme.title })));
+  if (across.length > 0) throw new Error(across.join('\n'));
+  const catalog = { schemaVersion: 1, publishedAt: mergeDate, themes };
+  writeFileSync(join(outputRoot, 'catalog-themes.json'), `${JSON.stringify(catalog, null, 2)}\n`);
+  return catalog;
+}
+
 export function buildCatalog() {
   const mergeDate = resolveMergeDate();
   rmSync(outputRoot, { force: true, recursive: true });
@@ -293,14 +346,15 @@ export function buildCatalog() {
   writeFileSync(join(outputRoot, 'catalog-v2.json'), `${JSON.stringify(catalogV2, null, 2)}\n`);
   const catalogV3 = { schemaVersion: 1, publishedAt: mergeDate, extensions: everything };
   writeFileSync(join(outputRoot, 'catalog-v3.json'), `${JSON.stringify(catalogV3, null, 2)}\n`);
-  return catalogV3;
+  const themes = buildThemesCatalog(mergeDate);
+  return { ...catalogV3, themes: themes.themes };
 }
 
 function main() {
   try {
     const catalog = buildCatalog();
     console.log(
-      `Built catalog with ${catalog.extensions.length} extension${catalog.extensions.length === 1 ? '' : 's'}.`
+      `Built catalog with ${catalog.extensions.length} extension${catalog.extensions.length === 1 ? '' : 's'} and ${catalog.themes.length} theme${catalog.themes.length === 1 ? '' : 's'}.`
     );
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);

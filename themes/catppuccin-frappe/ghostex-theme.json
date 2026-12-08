@@ -1,0 +1,19 @@
+{
+  "$schema": "../../schemas/ghostex-theme.schema.json",
+  "name": "catppuccin-frappe",
+  "kind": "theme",
+  "title": "Catppuccin Frappé",
+  "description": "The lightest of the dark Catppuccin flavours: subdued pastels on a cool grey-blue, with a matching terminal palette.",
+  "author": "Cagatay Ünlü",
+  "version": "1.0.0",
+  "categories": [
+    "themes"
+  ],
+  "credits": "Colours from the Catppuccin project (MIT).",
+  "theme": {
+    "mode": "dark",
+    "settings": "theme.json",
+    "artwork": "art.webp",
+    "preview": "preview.webp"
+  }
+}

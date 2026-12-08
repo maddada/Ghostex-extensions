@@ -1,0 +1,19 @@
+{
+  "$schema": "../../schemas/ghostex-theme.schema.json",
+  "name": "catppuccin-mocha",
+  "kind": "theme",
+  "title": "Catppuccin Mocha",
+  "description": "The darkest Catppuccin flavour: soft pastel colours on a deep blue-grey, with a matching terminal palette.",
+  "author": "Cagatay Ünlü",
+  "version": "1.0.0",
+  "categories": [
+    "themes"
+  ],
+  "credits": "Colours from the Catppuccin project (MIT).",
+  "theme": {
+    "mode": "dark",
+    "settings": "theme.json",
+    "artwork": "art.webp",
+    "preview": "preview.webp"
+  }
+}
