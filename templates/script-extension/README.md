@@ -27,15 +27,18 @@ module.exports = gx.defineExtension((ctx) => {
   await ctx.ai.quick(prompt);                             // ai.quick
   await ctx.session(sessionRef);                          // chat.read: {title, agent, project, lastReply}
   ctx.on("reply.done", ({ session, reply }) => {});       // chat.read
+  ctx.on("message.sent", ({ session, text }) => {});      // chat.read
   ctx.addSlot({ id, render: (session) => ({ html, height }) || null, onMessage: async (event, data) => {} });
-  ctx.slots.refresh(session);                             // re-runs render
-  await ctx.storage.get(key); await ctx.storage.set(key, value);
+  ctx.slots.refresh(session);                             // re-runs render (every session without one)
+  await ctx.storage.get(key); await ctx.storage.set(key, value);   // Promises that settle at once
   console.log("…");                                       // ghostex extensions logs <id>
 });
 ```
 
-Limits: 32 MB of memory, a render returns within 50 ms, a handler within 30
-seconds. An extension that keeps failing is switched off, with the reason in
+`render` runs for every session in the sidebar, not only the open chat, and
+may return a Promise: one that settles within 50 ms shows at once, a slower one
+when it settles. Limits: 32 MB of memory, a plain render returns within 50 ms,
+a handler within 30 seconds. An extension that keeps failing is switched off, with the reason in
 Settings.
 
 ### Slot pages
@@ -68,11 +71,14 @@ every theme.
    ```
 
    Ghostex runs the folder as it is (marked Dev in Settings) and reloads it
-   when you save.
+   when you save; a change that fails to load keeps the last good version.
+   Run it from your own terminal (an agent's session is refused, since a Dev
+   folder gets every permission it declares without asking).
+   `ghostex extensions dev --stop <your-id>` ends it.
 4. Follow what it logs:
 
    ```sh
-   ghostex extensions logs <your-id>
+   ghostex extensions logs <your-id> --follow
    ```
 
 5. Run `node tooling/validate.mjs`.
@@ -89,4 +95,5 @@ what Ghostex runs, so there is no `src/` or `dist/`.
 
 The others a script extension may ask for are `ai.quick` (one answer from the
 user's Quick tasks model) and `chat.read` (a session's title, agent, project
-and last reply, and the `reply.done` event after each finished agent turn).
+and last reply, the `reply.done` event after each finished agent turn, and the
+`message.sent` event when the user sends a message).

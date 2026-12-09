@@ -9,8 +9,8 @@ messages in a row above the chat box. Needs a Ghostex with chat extensions.
   change it or send it as it is.
 - **The ×** at the end of the row hides follow-ups in that chat from then on.
   Other chats keep theirs.
-- When the agent finishes its next reply, the old suggestions go and new ones
-  come.
+- Once you send a message in that chat, the suggestions go; when the agent
+  finishes its next reply, new ones come.
 
 Suggestions come from your **Quick tasks** model (Settings), one short answer
 per finished reply. When Quick tasks are Off, no suggestions show.

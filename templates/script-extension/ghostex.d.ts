@@ -18,13 +18,19 @@ declare module "ghostex" {
     revision: number;
   }
 
-  /** A click on an action row, or its key. Pass it back to `composer.*` and `toast` to answer that click. */
+  /**
+   * A click on an action row, or its key. Pass it back to `composer.*` and `toast` to answer that
+   * click; they only work while the handler runs (or until the Promise it returned settles).
+   */
   export interface ActionEvent {
     session: SessionRef;
     draft: Draft;
   }
 
-  /** A message a slot page sent with `ghostex.send(data)`. Answer it like an action click. */
+  /**
+   * A message a slot page sent with `ghostex.send(data)`: `session` is the chat the slot is drawn in
+   * and `draft` that chat's draft. Answer it like an action click (`composer.*`, `toast`).
+   */
   export interface SlotMessageEvent {
     session: SessionRef;
     draft: Draft;
@@ -45,6 +51,13 @@ declare module "ghostex" {
     reply: string;
   }
 
+  /** When a message is sent in a chat (`chat.read`). */
+  export interface MessageSentEvent {
+    session: SessionRef;
+    /** The message as sent. */
+    text: string;
+  }
+
   export interface ActionHandler {
     /** An id from `contributes.actions` in the manifest; any other id is refused. */
     id: string;
@@ -62,8 +75,16 @@ declare module "ghostex" {
   export interface SlotHandler {
     /** An id from `contributes.slots` in the manifest; any other id is refused. */
     id: string;
-    /** The slot for this session, or null to show none. Must return within 50 ms. */
-    render(session: SessionRef): SlotRender | null;
+    /**
+     * The slot for one session, or null to show none. Ghostex calls it for every session in the
+     * sidebar (not only the chat that is open), again when a session's title or agent changes, and
+     * on `ctx.slots.refresh()`: once for the session given, or once per session without one. It
+     * always gets a session. Return the slot, or a Promise of it: a plain return (or a Promise that
+     * settles) within 50 ms shows at once; a slower Promise shows when it settles; a plain return
+     * that takes longer than 50 ms is stopped and counts as a failure. Read what you need from
+     * memory here, and load storage outside render (then call `ctx.slots.refresh(session)`).
+     */
+    render(session: SessionRef): SlotRender | null | Promise<SlotRender | null>;
     /** A message the slot page sent with `ghostex.send(data)`. At most 30 seconds. */
     onMessage?(event: SlotMessageEvent, data: unknown): void | Promise<void>;
   }
@@ -98,13 +119,23 @@ declare module "ghostex" {
 
     /** After each finished agent turn (`chat.read`). */
     on(event: "reply.done", handler: (event: ReplyDoneEvent) => void | Promise<void>): void;
+    /**
+     * When a message is sent in a chat: the user's, from any of their devices, or one another
+     * agent sends there (`chat.read`).
+     */
+    on(event: "message.sent", handler: (event: MessageSentEvent) => void | Promise<void>): void;
 
     slots: {
       /** Re-runs render for that session (or every session) and reloads the pages whose HTML changed. */
       refresh(session?: SessionRef): void;
     };
 
-    /** This extension's own storage, kept across restarts. Values are JSON. */
+    /**
+     * This extension's own storage, kept across restarts. Values are JSON (at most 256 KB each,
+     * 2 MB in all). Both calls return a Promise that is already settled (the store is read and
+     * written at once), so `await` them like any other call. A folder run with
+     * `ghostex extensions dev` keeps its storage in memory until it stops.
+     */
     storage: {
       get(key: string): Promise<unknown>;
       set(key: string, value: unknown): Promise<void>;

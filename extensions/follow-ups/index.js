@@ -3,7 +3,8 @@
 
 // Follow-ups: after each finished agent reply, ask the user's Quick tasks model for three short
 // next messages and show them as chips in a slot above the chat box. A chip only fills the draft
-// (ghostex.setDraft); nothing is ever sent. The × hides follow-ups for that chat from then on.
+// (ghostex.setDraft); nothing is ever sent. The chips go away once the user sends a message in that
+// chat (their own or a chip's), and the × hides follow-ups for that chat from then on.
 
 const gx = require("ghostex");
 
@@ -74,6 +75,14 @@ module.exports = gx.defineExtension((ctx) => {
     const now = states.get(session);
     if (latest.get(session) !== turn || !now || now.hidden) return;
     await save(session, { ...now, items });
+  });
+
+  // Once the user sends a message the chips no longer answer the latest reply; the next reply.done
+  // brings new ones.
+  ctx.on("message.sent", async ({ session }) => {
+    latest.set(session, (latest.get(session) || 0) + 1);
+    const state = await load(session);
+    if (state.items.length > 0) await save(session, { ...state, items: [] });
   });
 
   ctx.addSlot({
