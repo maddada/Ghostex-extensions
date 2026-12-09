@@ -255,6 +255,12 @@ export function drawsNothing(entry) {
   return entry.kind === 'sidebar' && entry.sidebar === undefined && entry.sidePanel === undefined;
 }
 
+// A script extension (kind "script": JavaScript gxserver runs for the chat box) is read only by a
+// Ghostex with chat extensions, so it goes in catalog-v4.json alone.
+export function isScript(entry) {
+  return entry.kind === 'script';
+}
+
 // catalog-v2.json's entry for an extension that draws nothing: the version at its pinned commit
 // (tooling/v2-pins.json), built the same way as any entry. Throws when it cannot, so a wrong
 // catalog-v2.json is never published; a null pin leaves the extension out on purpose.
@@ -346,22 +352,26 @@ export function buildCatalog() {
   const mergeDate = resolveMergeDate();
   rmSync(outputRoot, { force: true, recursive: true });
   mkdirSync(outputRoot, { recursive: true });
-  // Three catalogs go to the rolling store release, for what each Ghostex can read:
-  // - catalog.json, for 11.7 and older, which read it in one piece and reject all of it when one
-  //   entry has a kind they don't know: no sidebar extensions.
+  // Four catalogs go to the rolling store release, for what each Ghostex can read. Every Ghostex
+  // reads its catalog in one piece and rejects all of it when one entry has a kind it doesn't know.
+  // - catalog.json, for 11.7 and older: no sidebar or script extensions.
   // - catalog-v2.json, for 11.8.0 to 11.11.0: sidebar extensions, but an extension that draws
-  //   nothing is built from its pinned commit (tooling/v2-pins.json).
-  // - catalog-v3.json (gxserver's DEFAULT_EXTENSIONS_CATALOG_URL): every extension at its newest.
+  //   nothing is built from its pinned commit (tooling/v2-pins.json). No script extensions.
+  // - catalog-v3.json, for 11.12 up to the Ghostex before chat extensions: every extension at its
+  //   newest except script extensions.
+  // - catalog-v4.json (gxserver's DEFAULT_EXTENSIONS_CATALOG_URL from chat extensions on): every
+  //   extension at its newest.
   const everything = extensionDirectories().map((extensionDir) => catalogEntry(extensionDir, mergeDate));
   applyStoreFeatured(everything);
+  const beforeScripts = everything.filter((entry) => !isScript(entry));
   const catalog = {
     schemaVersion: 1,
     publishedAt: mergeDate,
-    extensions: everything.filter((entry) => entry.kind !== 'sidebar'),
+    extensions: beforeScripts.filter((entry) => entry.kind !== 'sidebar'),
   };
   writeFileSync(join(outputRoot, 'catalog.json'), `${JSON.stringify(catalog, null, 2)}\n`);
   const v2 = [];
-  for (const entry of everything) {
+  for (const entry of beforeScripts) {
     if (!drawsNothing(entry)) v2.push(entry);
     else {
       const pinned = pinnedV2Entry(entry, mergeDate);
@@ -370,10 +380,12 @@ export function buildCatalog() {
   }
   const catalogV2 = { schemaVersion: 1, publishedAt: mergeDate, extensions: v2 };
   writeFileSync(join(outputRoot, 'catalog-v2.json'), `${JSON.stringify(catalogV2, null, 2)}\n`);
-  const catalogV3 = { schemaVersion: 1, publishedAt: mergeDate, extensions: everything };
+  const catalogV3 = { schemaVersion: 1, publishedAt: mergeDate, extensions: beforeScripts };
   writeFileSync(join(outputRoot, 'catalog-v3.json'), `${JSON.stringify(catalogV3, null, 2)}\n`);
+  const catalogV4 = { schemaVersion: 1, publishedAt: mergeDate, extensions: everything };
+  writeFileSync(join(outputRoot, 'catalog-v4.json'), `${JSON.stringify(catalogV4, null, 2)}\n`);
   const themes = buildThemesCatalog(mergeDate);
-  return { ...catalogV3, themes: themes.themes };
+  return { ...catalogV4, themes: themes.themes };
 }
 
 function main() {

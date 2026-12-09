@@ -38,6 +38,12 @@ they need, explain why each permission is necessary, and treat source review as
 the primary security boundary. Bridge permissions are enforced by Ghostex; the
 review still covers everything a spawned process can do directly.
 
+Script extensions run in gxserver's QuickJS engine with no files, network or
+processes; what they reach is exactly their permissions (`composer.read`,
+`composer.write`, `ai.quick`, `chat.read`). Review covers what the code sends to
+the Quick tasks model and what it puts in the draft, and that slot pages stay
+self-contained (they get no network beyond Ghostex's slot routes).
+
 URL extensions declare `server.url` and ship no code of their own; Ghostex loads
 that fixed remote page in the view. The URL must be absolute and use `https`
 unless its host is loopback, and `url` may not be combined with `cwd`,

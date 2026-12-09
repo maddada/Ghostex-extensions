@@ -1,0 +1,28 @@
+{
+  "$schema": "../../schemas/ghostex-extension.schema.json",
+  "name": "follow-ups",
+  "title": "Follow-ups",
+  "description": "Suggests three short next messages above the chat box after each reply. A click fills your draft; nothing is sent.",
+  "version": "1.0.0",
+  "author": "Ghostex",
+  "icon": "icon.svg",
+  "categories": [
+    "Chat"
+  ],
+  "kind": "script",
+  "main": "index.js",
+  "permissions": [
+    "chat.read",
+    "composer.write",
+    "ai.quick"
+  ],
+  "contributes": {
+    "slots": [
+      {
+        "id": "followups",
+        "title": "Follow-ups",
+        "height": 40
+      }
+    ]
+  }
+}

@@ -18,6 +18,9 @@
         },
         {
           "$ref": "#/$defs/sidebarExtension"
+        },
+        {
+          "$ref": "#/$defs/scriptExtension"
         }
       ]
     }
@@ -99,10 +102,14 @@
               "agents.start",
               "agents.message",
               "sessions.message",
-              "agents.note"
+              "agents.note",
+              "composer.read",
+              "composer.write",
+              "ai.quick",
+              "chat.read"
             ]
           },
-          "description": "Host capabilities requested by the extension and shown for install consent. projects.read, sessions.read, sessions.open, agents.start, agents.message (an agent may message the extension about its own thread) sessions.message (after a tap on a thread's panel, the extension may send that thread one short message) and agents.note (its agentNote joins the note ordinary agent sessions get when they start) are the scoped permissions of sidebar extensions: they reach only the extension API (/api/ext/v1) and the panel actions Ghostex runs."
+          "description": "Host capabilities requested by the extension and shown for install consent. projects.read, sessions.read, sessions.open, agents.start, agents.message (an agent may message the extension about its own thread) sessions.message (after a tap on a thread's panel, the extension may send that thread one short message) and agents.note (its agentNote joins the note ordinary agent sessions get when they start) are the scoped permissions of sidebar extensions: they reach only the extension API (/api/ext/v1) and the panel actions Ghostex runs. composer.read, composer.write, ai.quick and chat.read belong to script extensions only (see scriptExtension)."
         },
         "scope": {
           "enum": [
@@ -172,24 +179,6 @@
           "if": {
             "properties": {
               "defaultPlacement": {
-                "const": "chat-bar"
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "placements": {
-                "contains": {
-                  "const": "chat-bar"
-                }
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "defaultPlacement": {
                 "const": "popup"
               }
             }
@@ -231,17 +220,15 @@
           "items": {
             "enum": [
               "view",
-              "chat-bar",
               "popup",
               "modal"
             ]
           },
-          "description": "Responsive web placements supported by this extension."
+          "description": "Responsive web placements supported by this extension. The chat-bar placement was retired: chat box additions are script extensions now."
         },
         "defaultPlacement": {
           "enum": [
             "view",
-            "chat-bar",
             "popup",
             "modal"
           ],
@@ -255,6 +242,20 @@
         },
         "popup": {
           "$ref": "#/$defs/popupSize"
+        },
+        "permissions": {
+          "description": "The script permissions (composer.*, ai.quick, chat.read) are for script extensions only.",
+          "type": "array",
+          "not": {
+            "contains": {
+              "enum": [
+                "composer.read",
+                "composer.write",
+                "ai.quick",
+                "chat.read"
+              ]
+            }
+          }
         }
       }
     },
@@ -270,6 +271,20 @@
         },
         "terminal": {
           "$ref": "#/$defs/terminal"
+        },
+        "permissions": {
+          "description": "The script permissions (composer.*, ai.quick, chat.read) are for script extensions only.",
+          "type": "array",
+          "not": {
+            "contains": {
+              "enum": [
+                "composer.read",
+                "composer.write",
+                "ai.quick",
+                "chat.read"
+              ]
+            }
+          }
         }
       }
     },
@@ -350,6 +365,20 @@
               "$ref": "#/$defs/server/oneOf/1"
             }
           ]
+        },
+        "permissions": {
+          "description": "The script permissions (composer.*, ai.quick, chat.read) are for script extensions only.",
+          "type": "array",
+          "not": {
+            "contains": {
+              "enum": [
+                "composer.read",
+                "composer.write",
+                "ai.quick",
+                "chat.read"
+              ]
+            }
+          }
         }
       }
     },
@@ -695,6 +724,194 @@
         }
       },
       "additionalProperties": false
+    },
+    "scriptExtension": {
+      "type": "object",
+      "description": "JavaScript that gxserver runs in its own QuickJS engine (a Ghostex with chat extensions; published only in catalog-v4.json). It adds actions to the chat box and small HTML slots above it, and draws nothing itself: each Ghostex client draws them. The code gets only the built-in ghostex module (templates/script-extension/ghostex.d.ts): no files, network or processes.",
+      "required": [
+        "kind",
+        "main",
+        "contributes"
+      ],
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "placements"
+            ]
+          },
+          {
+            "required": [
+              "defaultPlacement"
+            ]
+          },
+          {
+            "required": [
+              "server"
+            ]
+          },
+          {
+            "required": [
+              "terminal"
+            ]
+          },
+          {
+            "required": [
+              "modal"
+            ]
+          },
+          {
+            "required": [
+              "popup"
+            ]
+          },
+          {
+            "required": [
+              "sidebar"
+            ]
+          },
+          {
+            "required": [
+              "sidePanel"
+            ]
+          }
+        ]
+      },
+      "properties": {
+        "kind": {
+          "const": "script"
+        },
+        "main": {
+          "type": "string",
+          "minLength": 4,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$)).+\\.js$",
+          "description": "Relative path to the entry script inside the extension folder. It exports require(\"ghostex\").defineExtension(setup)."
+        },
+        "contributes": {
+          "$ref": "#/$defs/scriptContributes"
+        },
+        "permissions": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "composer.read",
+              "composer.write",
+              "ai.quick",
+              "chat.read"
+            ]
+          },
+          "description": "composer.read: the chat box's draft rides on each click. composer.write: replace or insert the draft. ai.quick: one answer from the user's Quick tasks model. chat.read: the session's title, agent, project and last reply, and the reply.done event."
+        }
+      }
+    },
+    "scriptContributes": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "What Settings and the install card show before any code runs. ctx.addAction and ctx.addSlot bind handlers to these ids; an id not listed here is refused.",
+      "anyOf": [
+        {
+          "required": [
+            "actions"
+          ],
+          "properties": {
+            "actions": {
+              "minItems": 1
+            }
+          }
+        },
+        {
+          "required": [
+            "slots"
+          ],
+          "properties": {
+            "slots": {
+              "minItems": 1
+            }
+          }
+        }
+      ],
+      "properties": {
+        "actions": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/scriptAction"
+          }
+        },
+        "slots": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "$ref": "#/$defs/scriptSlot"
+          }
+        }
+      }
+    },
+    "scriptAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title"
+      ],
+      "description": "A row in the chat box's Extensions menu.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "maxLength": 64,
+          "description": "Unique among this extension's actions."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "The row's label, and the chat box's busy text while the action runs."
+        },
+        "icon": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "description": "A Lucide icon name (sparkles, wand, list); the extension's icon when absent."
+        },
+        "key": {
+          "type": "string",
+          "pattern": "^(?:(?:mod|ctrl|cmd|alt|shift)\\+)+(?:[a-z0-9]|f[1-9]|f1[0-2]|[,./;'=`\\[\\]-])$",
+          "description": "A desktop shortcut while the chat box has focus, such as mod+e (mod is Cmd on macOS, Ctrl elsewhere). Needs at least one modifier other than shift."
+        },
+        "needsDraft": {
+          "type": "boolean",
+          "description": "Show the row only while the draft has text. Needs composer.read."
+        }
+      }
+    },
+    "scriptSlot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title"
+      ],
+      "description": "A small HTML page drawn above the chat box, per session, while the extension's render returns one.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "maxLength": 64,
+          "description": "Unique among this extension's slots."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "What the slot is: its accessibility label and its name in the phone's hide menu."
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 24,
+          "maximum": 320,
+          "description": "Starting height in points; render may return another, and the page may ask with ghostex.resize."
+        }
+      }
     }
   }
 }

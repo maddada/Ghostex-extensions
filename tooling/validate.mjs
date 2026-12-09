@@ -6,7 +6,11 @@ import { basename, dirname, join, resolve } from "node:path";
 import { validatePanelDocument } from "./validate-panel.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const WEB_PLACEMENTS = new Set(["view", "chat-bar", "popup", "modal"]);
+// The chat-bar placement was retired (chat box additions are script extensions now).
+const WEB_PLACEMENTS = new Set(["view", "popup", "modal"]);
+// The permissions of script extensions, and only theirs: their code reaches Ghostex only
+// through the built-in ghostex module that gxserver's QuickJS engine gives it.
+const SCRIPT_PERMISSIONS = new Set(["composer.read", "composer.write", "ai.quick", "chat.read"]);
 const PERMISSIONS = new Set([
   "exec",
   "cli",
@@ -22,6 +26,7 @@ const PERMISSIONS = new Set([
   "agents.message",
   "sessions.message",
   "agents.note",
+  ...SCRIPT_PERMISSIONS,
 ]);
 const PREFERENCE_TYPES = new Set([
   "textfield",
@@ -60,6 +65,10 @@ const WEB_FIELDS = new Set([
 ]);
 const TERMINAL_FIELDS = new Set([...COMMON_FIELDS, "kind", "terminal"]);
 const SIDEBAR_FIELDS = new Set([...COMMON_FIELDS, "kind", "sidebar", "sidePanel", "server"]);
+const SCRIPT_FIELDS = new Set([...COMMON_FIELDS, "kind", "main", "contributes"]);
+const CONTRIBUTION_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const KEY_MODIFIERS = new Set(["mod", "ctrl", "cmd", "alt", "shift"]);
+const KEY_NAME = /^(?:[a-z0-9]|f[1-9]|f1[0-2]|[,./;'=`[\]-])$/;
 const SEMVER =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 
@@ -385,6 +394,101 @@ function validateSidebarManifest(manifest, errors) {
   }
 }
 
+/** A script extension: an entry script for gxserver's QuickJS engine, and its chat actions and slots. */
+function validateScriptManifest(manifest, errors) {
+  if (requireRelativePath(manifest.main, "manifest.main", errors) && !manifest.main.endsWith(".js")) {
+    errors.push("manifest.main must reference a .js file");
+  }
+  const permissions = new Set(Array.isArray(manifest.permissions) ? manifest.permissions : []);
+  for (const permission of permissions) {
+    if (!SCRIPT_PERMISSIONS.has(permission)) {
+      errors.push(`manifest.permissions: a script extension may ask only for ${[...SCRIPT_PERMISSIONS].join(", ")}, not ${JSON.stringify(permission)}`);
+    }
+  }
+  const contributes = manifest.contributes;
+  if (!requireObject(contributes, "manifest.contributes", errors)) return;
+  hasOnlyKeys(contributes, new Set(["actions", "slots"]), "manifest.contributes", errors);
+  const actions = contributes.actions ?? [];
+  const slots = contributes.slots ?? [];
+  if (!Array.isArray(actions)) errors.push("manifest.contributes.actions must be an array");
+  if (!Array.isArray(slots)) errors.push("manifest.contributes.slots must be an array");
+  if (!Array.isArray(actions) || !Array.isArray(slots)) return;
+  if (actions.length === 0 && slots.length === 0) {
+    errors.push("manifest.contributes needs at least one action or slot");
+  }
+  if (actions.length > 16) errors.push("manifest.contributes.actions may hold at most 16 actions");
+  if (slots.length > 4) errors.push("manifest.contributes.slots may hold at most 4 slots");
+
+  const contributionId = (item, at, seen) => {
+    if (!requireNonEmptyString(item.id, `${at}.id`, errors)) return;
+    if (!CONTRIBUTION_ID.test(item.id) || item.id.length > 64) {
+      errors.push(`${at}.id must be kebab-case, at most 64 characters`);
+    } else if (seen.has(item.id)) {
+      errors.push(`${at}.id repeats ${JSON.stringify(item.id)}`);
+    }
+    seen.add(item.id);
+  };
+  const title = (value, at) => {
+    if (requireNonEmptyString(value, at, errors) && [...value].length > 40) {
+      errors.push(`${at} must be at most 40 characters`);
+    }
+  };
+
+  const actionIds = new Set();
+  const keys = new Set();
+  for (const [index, action] of actions.entries()) {
+    const at = `manifest.contributes.actions[${index}]`;
+    if (!requireObject(action, at, errors)) continue;
+    hasOnlyKeys(action, new Set(["id", "title", "icon", "key", "needsDraft"]), at, errors);
+    contributionId(action, at, actionIds);
+    title(action.title, `${at}.title`);
+    if ("icon" in action && (typeof action.icon !== "string" || !CONTRIBUTION_ID.test(action.icon))) {
+      errors.push(`${at}.icon must be a Lucide icon name such as "sparkles"`);
+    }
+    if ("key" in action) {
+      const problem = keyProblem(action.key);
+      if (problem) errors.push(`${at}.key ${problem}`);
+      else if (keys.has(action.key)) errors.push(`${at}.key repeats ${JSON.stringify(action.key)}`);
+      keys.add(action.key);
+    }
+    if ("needsDraft" in action && typeof action.needsDraft !== "boolean") {
+      errors.push(`${at}.needsDraft must be a boolean`);
+    }
+    if (action.needsDraft === true && !permissions.has("composer.read")) {
+      errors.push(`${at}.needsDraft needs the composer.read permission (without it the draft never reaches the action)`);
+    }
+  }
+
+  const slotIds = new Set();
+  for (const [index, slot] of slots.entries()) {
+    const at = `manifest.contributes.slots[${index}]`;
+    if (!requireObject(slot, at, errors)) continue;
+    hasOnlyKeys(slot, new Set(["id", "title", "height"]), at, errors);
+    contributionId(slot, at, slotIds);
+    title(slot.title, `${at}.title`);
+    if ("height" in slot && (!Number.isInteger(slot.height) || slot.height < 24 || slot.height > 320)) {
+      errors.push(`${at}.height must be an integer from 24 through 320`);
+    }
+  }
+}
+
+/** Why a shortcut such as "mod+e" is not one Ghostex can bind, or null when it is. */
+function keyProblem(key) {
+  if (typeof key !== "string" || key.length === 0) return "must be a non-empty string";
+  const parts = key.split("+");
+  const name = parts.pop();
+  if (!KEY_NAME.test(name ?? "")) return `ends in ${JSON.stringify(name)}, which is not a key name (a-z, 0-9, f1-f12 or punctuation)`;
+  if (parts.length === 0) return "needs a modifier, such as mod+e";
+  const seen = new Set();
+  for (const modifier of parts) {
+    if (!KEY_MODIFIERS.has(modifier)) return `has ${JSON.stringify(modifier)}, which is not mod, ctrl, cmd, alt or shift`;
+    if (seen.has(modifier)) return `repeats ${modifier}`;
+    seen.add(modifier);
+  }
+  if (seen.size === 1 && seen.has("shift")) return "needs a modifier other than shift, which only types a capital";
+  return null;
+}
+
 function requireRelativePath(value, at, errors) {
   if (!requireNonEmptyString(value, at, errors)) return false;
   if (value.startsWith("/") || value.split(/[\\/]/).includes("..")) {
@@ -412,7 +516,14 @@ export function validateManifest(manifest, options = {}) {
 
   const isTerminal = manifest.kind === "terminal-pane";
   const isSidebar = manifest.kind === "sidebar";
-  const allowedFields = isTerminal ? TERMINAL_FIELDS : isSidebar ? SIDEBAR_FIELDS : WEB_FIELDS;
+  const isScript = manifest.kind === "script";
+  const allowedFields = isTerminal
+    ? TERMINAL_FIELDS
+    : isSidebar
+      ? SIDEBAR_FIELDS
+      : isScript
+        ? SCRIPT_FIELDS
+        : WEB_FIELDS;
   hasOnlyKeys(manifest, allowedFields, "manifest", errors);
 
   for (const field of ["name", "title", "description", "version", "author", "icon"]) {
@@ -460,12 +571,22 @@ export function validateManifest(manifest, options = {}) {
     }
   }
 
-  if (isTerminal) {
+  if (!isScript && Array.isArray(manifest.permissions)) {
+    for (const permission of manifest.permissions) {
+      if (SCRIPT_PERMISSIONS.has(permission)) {
+        errors.push(`manifest.permissions: ${permission} is for script extensions only`);
+      }
+    }
+  }
+
+  if (isScript) {
+    validateScriptManifest(manifest, errors);
+  } else if (isTerminal) {
     validateTerminal(manifest.terminal, errors);
   } else if (isSidebar) {
     validateSidebarManifest(manifest, errors);
   } else {
-    if ("kind" in manifest) errors.push('manifest.kind must be "terminal-pane" or "sidebar" when present');
+    if ("kind" in manifest) errors.push('manifest.kind must be "terminal-pane", "sidebar" or "script" when present');
     validateUniqueStringArray(
       manifest.placements,
       "manifest.placements",
@@ -509,6 +630,10 @@ export function validateManifestFile(manifestPath) {
   const errors = validateManifest(manifest, { folderName: basename(dirname(absolutePath)) });
   if (errors.length === 0 && manifest.kind === "sidebar") {
     errors.push(...validateSidebarFiles(manifest, dirname(absolutePath)));
+  }
+  if (errors.length === 0 && manifest.kind === "script") {
+    const main = join(dirname(absolutePath), manifest.main);
+    if (!existsSync(main) || !statSync(main).isFile()) errors.push(`manifest.main ${manifest.main} does not exist`);
   }
   if (errors.length === 0 && manifest.skill) {
     errors.push(...validateSkillFiles(manifest.skill, dirname(absolutePath)));

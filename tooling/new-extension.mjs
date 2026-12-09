@@ -14,6 +14,7 @@ const templates = new Map([
   ['command-server', 'command-server-extension'],
   ['terminal', 'terminal-extension'],
   ['sidebar', 'sidebar-extension'],
+  ['script', 'script-extension'],
 ]);
 
 function usage() {
