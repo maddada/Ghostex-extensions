@@ -1,0 +1,577 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { MAX_REPOS, PANEL_ROUTES, buildPanel, carryOut, confirms, checksLabel, detailBlocks, fetchPrs, parseTarget, projectRepos, repoFromRemote, requiredChecks, rowFor, summarize, toPr, withRequired } from "../src/server.mjs";
+
+test("every panel surface the manifest declares gets written", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../ghostex-extension.json", import.meta.url)));
+  if (manifest.sidebar) assert.ok(PANEL_ROUTES.includes("panel"));
+  if (manifest.sidePanel) assert.ok(PANEL_ROUTES.includes("panel?surface=sidePanel"));
+});
+
+const HEAD = "a".repeat(40);
+const run = (name, conclusion, extra = {}) => ({ __typename: "CheckRun", name, status: "COMPLETED", conclusion, ...extra });
+
+function node(overrides = {}) {
+  return {
+    number: 7,
+    title: "Add thing",
+    url: "https://github.com/o/r/pull/7",
+    isDraft: false,
+    mergeable: "MERGEABLE",
+    mergeStateStatus: "CLEAN",
+    reviewDecision: null,
+    headRefOid: HEAD,
+    repository: { nameWithOwner: "o/r" },
+    viewerLatestReview: null,
+    commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [run("ci", "SUCCESS")] } } } }] },
+    ...overrides,
+  };
+}
+
+const REPOS = [{ repo: "o/r", title: "My App" }];
+
+/** A fake gh: answers the graphql query with o/r's PRs and the review search, records the rest. */
+function fakeGh({ repo = [], review = [], list = [] }) {
+  const calls = [];
+  const gh = async (args) => {
+    if (args[1] === "graphql") {
+      // The fresh lookup before an action must ask GitHub about the repo the PR is in.
+      assert.match(args.find((arg) => arg.startsWith("query=")), /r0: repository\(owner: "o", name: "r"\)/);
+      return JSON.stringify({ data: { review: { nodes: review }, r0: { pullRequests: { nodes: repo } } } });
+    }
+    calls.push(args);
+    return args[1] === "list" ? JSON.stringify(list) : "";
+  };
+  return { gh, calls };
+}
+
+test("repoFromRemote reads GitHub https and ssh remotes only", () => {
+  assert.equal(repoFromRemote("https://github.com/o/r.git\n"), "o/r");
+  assert.equal(repoFromRemote("https://x-access-token:secret@github.com/o/r"), "o/r");
+  assert.equal(repoFromRemote("git@github.com:o/my.repo.git"), "o/my.repo");
+  assert.equal(repoFromRemote("ssh://git@github.com/o/r.git"), "o/r");
+  assert.equal(repoFromRemote("ssh://git@github.com:22/o/r.git"), "o/r");
+  assert.equal(repoFromRemote("ssh://git@ssh.github.com:443/o/r.git"), "o/r");
+  assert.equal(repoFromRemote("ssh://git@github.com.evil.io:22/o/r.git"), null);
+  assert.equal(repoFromRemote("https://GitHub.com/Acme/App.git"), "Acme/App");
+  assert.equal(repoFromRemote("git@GitHub.com:acme/app.git"), "acme/app");
+  assert.equal(repoFromRemote("https://gitlab.com/o/r.git"), null);
+  assert.equal(repoFromRemote("https://github.com/o/r/../../x"), null);
+});
+
+test("projectRepos keeps each GitHub repo once, named after its first project", async () => {
+  const remotes = { "/a": "git@github.com:o/r.git", "/a-wt": "https://github.com/o/r", "/b": null, "/c": "https://github.com/o/s.git" };
+  const repos = await projectRepos(
+    [{ title: "App", path: "/a" }, { title: "App worktree", path: "/a-wt" }, { title: "Notes", path: "/b" }, { title: "", path: "/c" }],
+    async (path) => remotes[path],
+  );
+  assert.deepEqual(repos, [{ repo: "o/r", title: "App" }, { repo: "o/s", title: "s" }]);
+});
+
+test("fetchPrs groups by repo and keeps review requests from other repos apart", async () => {
+  const elsewhere = node({ number: 9, repository: { nameWithOwner: "x/y" } });
+  const { gh } = fakeGh({ repo: [node()], review: [node(), elsewhere] });
+  const result = await fetchPrs(REPOS, gh);
+  assert.deepEqual(result.groups.map((g) => [g.title, g.prs.map((pr) => [pr.number, pr.requested])]), [["My App", [[7, true]]]]);
+  assert.deepEqual(result.review.map((pr) => pr.repo), ["x/y"]);
+});
+
+test("fetchPrs keeps the repos that worked when one fails", async () => {
+  const gh = async () => {
+    const stdout = JSON.stringify({ data: { review: { nodes: [] }, r0: { pullRequests: { nodes: [node()] } }, r1: null }, errors: [{ message: "Could not resolve to a Repository with the name 'o/gone'." }] });
+    throw Object.assign(new Error("gh: Could not resolve"), { stdout });
+  };
+  const result = await fetchPrs([...REPOS, { repo: "o/gone", title: "Gone" }], gh);
+  assert.equal(result.groups[0].prs.length, 1);
+  assert.equal(result.groups[1].prs.length, 0);
+  assert.match(result.problems[0], /o\/gone/);
+  await assert.rejects(fetchPrs(REPOS, async () => { throw new Error("gh: not logged in"); }), /not logged in/);
+});
+
+test("summarize counts states and lets a re-run replace the earlier run", () => {
+  const suite = (createdAt) => ({ checkSuite: { createdAt, workflowRun: { workflow: { id: "w1" } } } });
+  const result = summarize([
+    run("build", "FAILURE", suite("2026-01-01T00:00:00Z")),
+    run("build", "SUCCESS", suite("2026-01-02T00:00:00Z")),
+    run("lint", "SKIPPED"),
+    { __typename: "CheckRun", name: "deploy", status: "WAITING" },
+    { __typename: "StatusContext", context: "legacy", state: "FAILURE" },
+  ]);
+  assert.deepEqual(result.counts, { pass: 1, fail: 1, pending: 0, action: 1, skipped: 1 });
+  assert.equal(result.checks, "fail");
+  assert.equal(result.list.find((c) => c.name === "deploy").state, "action");
+});
+
+test("checksLabel leaves out 0 passed when only skips ran", () => {
+  assert.equal(checksLabel(summarize([run("a", "SKIPPED")])), "1 skipped");
+  assert.equal(checksLabel(summarize([])), "No checks");
+  assert.equal(checksLabel(summarize([run("a", "SUCCESS"), run("b", "FAILURE")])), "1 passed · 1 failed");
+});
+
+test("toPr blocks merging drafts, failing checks and conflicts", () => {
+  assert.equal(toPr(node()).blocker, null);
+  assert.match(toPr(node({ isDraft: true })).blocker, /draft/);
+  assert.match(toPr(node({ mergeable: "CONFLICTING" })).blocker, /conflicts/);
+  const failing = node({ commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [run("ci", "FAILURE")] } } } }] } });
+  assert.match(toPr(failing).blocker, /failing/);
+});
+
+test("rowFor offers merge only when unblocked and approve only when your review is requested", () => {
+  const titles = (pr) => rowFor(pr).menu.map((item) => item.title);
+  assert.ok(titles(toPr(node())).includes("Merge (squash)…"));
+  assert.ok(!titles(toPr(node())).includes("Approve…"));
+  assert.ok(!titles(toPr(node({ isDraft: true }))).includes("Merge (squash)…"));
+  assert.ok(titles({ ...toPr(node()), requested: true }).includes("Approve…"));
+  assert.ok(!titles({ ...toPr(node({ viewerLatestReview: { state: "APPROVED", commit: { oid: HEAD } } })), requested: true }).includes("Approve…"));
+});
+
+test("buildPanel shows one titled block per project with PRs", () => {
+  const groups = [
+    { repo: "o/r", title: "My App", prs: [toPr(node())] },
+    { repo: "o/s", title: "Quiet", prs: [] },
+  ];
+  const review = [{ ...toPr(node({ number: 9, repository: { nameWithOwner: "x/y" } })), requested: true }];
+  const blocks = buildPanel({ groups, review, loaded: true, problems: ["Could not resolve o/gone"] }).blocks;
+  assert.deepEqual(blocks.map((b) => [b.id, b.title ?? ""]), [
+    ["repo-0", "My App"],
+    ["review", "Waiting on your review"],
+    ["problems", ""],
+    ["actions", ""],
+  ]);
+  assert.match(buildPanel({ groups: [], loaded: true }).blocks[0].subtitle, /GitHub remote/);
+  assert.match(buildPanel({ groups, loaded: true, error: "gh: not logged in" }).blocks[0].title, /Can't read/);
+});
+
+test("an expanded PR gets its checks and actions right under its row", () => {
+  const a = toPr(node({ number: 1 }));
+  const b = toPr(node({ number: 2, commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [run("ok", "SUCCESS"), run("bad", "FAILURE", { checkSuite: { workflowRun: { databaseId: 11, workflow: { id: "W" } } } })] } } } }] } }));
+  const c = toPr(node({ number: 3 }));
+  const groups = [{ repo: "o/r", title: "My App", prs: [a, b, c] }];
+  const blocks = buildPanel({ groups, loaded: true, open: "o/r#2" }).blocks;
+  assert.deepEqual(blocks.map((block) => block.id), ["repo-0", "detail-checks", "detail-actions", "repo-0-more", "actions"]);
+  assert.deepEqual(blocks[0].items.map((row) => row.trailing), ["▸", "▾"]);
+  assert.deepEqual(blocks[1].items.map((row) => row.title), ["bad", "ok"]);
+  assert.deepEqual(blocks[2].items.map((button) => button.title), ["Re-run failed checks", "Open on GitHub"]);
+  assert.match(blocks[2].title, /failing/);
+  assert.deepEqual(blocks[3].items.map((row) => row.title), ["#3 Add thing"]);
+  const closed = buildPanel({ groups, loaded: true }).blocks;
+  assert.deepEqual(closed.map((block) => block.id), ["repo-0", "actions"]);
+});
+
+test("a merge confirmation sits under its own PR, not at the top of the panel", () => {
+  const a = toPr(node({ number: 1 }));
+  const b = toPr(node({ number: 2 }));
+  const groups = [{ repo: "o/r", title: "My App", prs: [a, b] }];
+  const pending = { kind: "merge", repo: "o/r", number: 2, head: HEAD };
+  const blocks = buildPanel({ groups, loaded: true, open: "o/r#2", pending }).blocks;
+  assert.deepEqual(blocks.map((block) => block.id), ["repo-0", "detail-checks", "detail-confirm", "actions"]);
+  assert.match(blocks[2].title, /Squash-merge #2 into its base branch\?/);
+  assert.deepEqual(blocks[2].items.map((button) => button.title), ["Squash-merge", "Cancel"]);
+  assert.deepEqual(blocks[2].items[0].action.extension, { name: "confirm", data: { kind: "merge", repo: "o/r", number: 2, head: HEAD } });
+  assert.equal(blocks[2].items[1].action.extension, "cancel");
+  // Another PR's details never show this confirmation.
+  const other = buildPanel({ groups, loaded: true, open: "o/r#1", pending }).blocks;
+  assert.ok(!other.some((block) => block.id === "detail-confirm"));
+  assert.ok(other.some((block) => block.id === "detail-actions"));
+});
+
+test("a blocked PR with all-green checks can't be merged (ledger#341)", () => {
+  const blocked = toPr(node({ mergeStateStatus: "BLOCKED", baseRefName: "main", reviewDecision: "APPROVED" }));
+  assert.match(blocked.blocker, /rules block it/);
+  assert.equal(rowFor(blocked).badge, "Blocked");
+  assert.ok(!rowFor(blocked).menu.some((item) => item.title === "Merge (squash)…"));
+
+  const waiting = withRequired(blocked, ["ci", "Cloudflare Pages"]);
+  assert.equal(waiting.checks, "pending");
+  assert.equal(rowFor(waiting).dot, "yellow");
+  assert.equal(checksLabel(waiting), "1 passed · 1 expected");
+  assert.equal(waiting.blocker, "Required checks never reported: Cloudflare Pages.");
+  assert.equal(withRequired(blocked, ["ci"]), blocked);
+  assert.equal(toPr(node({ mergeStateStatus: "BEHIND" })).blocker, "It is behind its base branch.");
+});
+
+test("fetchPrs asks for required checks only for blocked PRs, once per branch", async () => {
+  const asked = [];
+  const gh = async (args) => {
+    if (args[1] === "graphql") {
+      const nodes = [node({ number: 1, mergeStateStatus: "BLOCKED", baseRefName: "main" }), node({ number: 2, mergeStateStatus: "CLEAN", baseRefName: "main" })];
+      return JSON.stringify({ data: { review: { nodes: [] }, r0: { pullRequests: { nodes } } } });
+    }
+    asked.push(args[1]);
+    return JSON.stringify([{ type: "deletion" }, { type: "required_status_checks", parameters: { required_status_checks: [{ context: "Cloudflare Pages" }] } }]);
+  };
+  const cache = new Map();
+  const { groups } = await fetchPrs(REPOS, gh, cache);
+  assert.deepEqual(groups[0].prs.map((pr) => pr.checks), ["pending", "pass"]);
+  await fetchPrs(REPOS, gh, cache);
+  assert.deepEqual(asked, ["repos/o/r/rules/branches/main"]);
+  assert.deepEqual(await requiredChecks("o/x", "main", async () => { throw new Error("404"); }, new Map()), []);
+});
+
+test("parseTarget refuses malformed client data", () => {
+  assert.deepEqual(parseTarget({ repo: "o/r", number: 7, head: HEAD }), { repo: "o/r", number: 7, head: HEAD });
+  assert.equal(parseTarget({ repo: "o/r; rm -rf", number: 7, head: HEAD }), null);
+  assert.equal(parseTarget({ repo: "o/r", number: "7", head: HEAD }), null);
+  assert.equal(parseTarget({ repo: "o/r", number: 7, head: "main" }), null);
+  assert.equal(parseTarget({ repo: "o/..", number: 7, head: HEAD }), null);
+  assert.equal(parseTarget({ repo: "./r", number: 7, head: HEAD }), null);
+  assert.equal(parseTarget({ repo: "my.org/r", number: 7, head: HEAD }), null);
+  assert.ok(parseTarget({ repo: "o/my.repo", number: 7, head: HEAD }));
+  assert.equal(parseTarget(undefined), null);
+});
+
+test("carryOut merges only the same commit, freshly checked", async () => {
+  const pending = { kind: "merge", repo: "o/r", number: 7, head: HEAD };
+
+  const ok = fakeGh({ repo: [node()] });
+  assert.match(await carryOut(pending, REPOS, ok.gh), /Merged o\/r#7/);
+  assert.deepEqual(ok.calls, [["pr", "merge", "7", "-R", "o/r", "--squash", "--match-head-commit", HEAD]]);
+
+  const moved = fakeGh({ repo: [node({ headRefOid: "b".repeat(40) })] });
+  await assert.rejects(carryOut(pending, REPOS, moved.gh), /new commits/);
+  assert.equal(moved.calls.length, 0);
+
+  const blocked = fakeGh({ repo: [node({ isDraft: true })] });
+  await assert.rejects(carryOut(pending, REPOS, blocked.gh), /draft/);
+  assert.equal(blocked.calls.length, 0);
+
+  const gone = fakeGh({});
+  await assert.rejects(carryOut(pending, REPOS, gone.gh), /no longer/);
+});
+
+test("carryOut re-runs only the workflow runs behind the PR's failing checks", async () => {
+  const pending = { kind: "rerun", repo: "o/r", number: 7, head: HEAD };
+  const inRun = (id) => ({ checkSuite: { workflowRun: { databaseId: id, workflow: { id: `W${id}` } } } });
+  const checks = [
+    run("build", "FAILURE", inRun(11)),
+    run("test", "TIMED_OUT", inRun(11)),
+    run("lint", "CANCELLED", inRun(12)),
+    run("e2e", "SUCCESS", inRun(13)),
+    run("external", "FAILURE"),
+  ];
+  const repo = [node({ commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: checks } } } }] } })];
+  const { gh, calls } = fakeGh({ repo });
+  assert.equal(await carryOut(pending, REPOS, gh), "Re-running 2 failed workflow runs on o/r#7.");
+  assert.deepEqual(calls, [
+    ["run", "rerun", "11", "-R", "o/r", "--failed"],
+    ["run", "rerun", "12", "-R", "o/r", "--failed"],
+  ]);
+});
+
+test("a PR behind its base branch offers Update branch, first", () => {
+  const behind = toPr(node({ mergeStateStatus: "BEHIND" }));
+  const buttons = detailBlocks(behind).find((block) => block.id === "detail-actions").items;
+  assert.equal(buttons[0].title, "Update branch");
+  assert.equal(buttons[0].style, "primary");
+  assert.ok(rowFor(behind).menu.some((item) => item.title === "Update branch"));
+  assert.ok(!rowFor(toPr(node({ mergeStateStatus: "CLEAN" }))).menu.some((item) => item.title === "Update branch"));
+});
+
+test("carryOut updates the branch only while it is still behind, on the same commit", async () => {
+  const pending = { kind: "update", repo: "o/r", number: 7, head: HEAD };
+  const behind = fakeGh({ repo: [node({ mergeStateStatus: "BEHIND" })] });
+  assert.equal(await carryOut(pending, REPOS, behind.gh), "Updating o/r#7 with its base branch.");
+  assert.deepEqual(behind.calls, [["api", "--method", "PUT", "repos/o/r/pulls/7/update-branch", "-f", `expected_head_sha=${HEAD}`]]);
+
+  const current = fakeGh({ repo: [node({ mergeStateStatus: "CLEAN" })] });
+  await assert.rejects(carryOut(pending, REPOS, current.gh), /not behind/);
+  assert.equal(current.calls.length, 0);
+
+  const moved = fakeGh({ repo: [node({ mergeStateStatus: "BEHIND", headRefOid: "b".repeat(40) })] });
+  await assert.rejects(carryOut(pending, REPOS, moved.gh), /new commits/);
+  assert.equal(moved.calls.length, 0);
+});
+
+test("carryOut refuses an action it doesn't know instead of approving", async () => {
+  const asked = fakeGh({ repo: [node()], review: [node()] });
+  await assert.rejects(carryOut({ kind: "close", repo: "o/r", number: 7, head: HEAD }, REPOS, asked.gh), /Unknown action/);
+  assert.equal(asked.calls.length, 0);
+});
+
+test("carryOut approves only PRs waiting on your review", async () => {
+  const pending = { kind: "approve", repo: "o/r", number: 7, head: HEAD };
+  const asked = fakeGh({ repo: [node()], review: [node()] });
+  assert.equal(await carryOut(pending, REPOS, asked.gh), "Approved o/r#7.");
+  assert.deepEqual(asked.calls, [["api", "--method", "POST", "repos/o/r/pulls/7/reviews", "-f", "event=APPROVE", "-f", `commit_id=${HEAD}`]]);
+
+  const own = fakeGh({ repo: [node()] });
+  await assert.rejects(carryOut(pending, REPOS, own.gh), /not waiting on your review/);
+  assert.equal(own.calls.length, 0);
+
+  const done = fakeGh({ repo: [node({ viewerLatestReview: { state: "APPROVED", commit: { oid: HEAD } } })], review: [node()] });
+  await assert.rejects(carryOut(pending, REPOS, done.gh), /already approved/);
+  assert.equal(done.calls.length, 0);
+});
+
+test("a Confirm tap acts only on the exact merge or approval waiting for you", () => {
+  const pending = { kind: "merge", repo: "o/r", number: 7, head: HEAD };
+  assert.ok(confirms(pending, { ...pending }));
+  assert.ok(!confirms(null, { ...pending }));
+  assert.ok(!confirms(pending, undefined));
+  assert.ok(!confirms(pending, { ...pending, number: 8 }));
+  assert.ok(!confirms(pending, { ...pending, kind: "approve" }));
+  assert.ok(!confirms(pending, { ...pending, head: "b".repeat(40) }));
+});
+
+test("fetchPrs says when it hit a limit instead of dropping pull requests silently", async () => {
+  const gh = async () =>
+    JSON.stringify({ data: { review: { pageInfo: { hasNextPage: true }, nodes: [] }, r0: { pullRequests: { pageInfo: { hasNextPage: true }, nodes: [node()] } } } });
+  const many = [...REPOS, ...Array.from({ length: MAX_REPOS }, (_, i) => ({ repo: `o/x${i}`, title: `X${i}` }))];
+  const { groups, problems } = await fetchPrs(many, gh);
+  assert.equal(groups.length, MAX_REPOS);
+  assert.deepEqual(problems, [
+    "Showing the first 50 pull requests waiting on your review.",
+    "Showing the 50 most recently updated open pull requests of o/r.",
+    `Showing the first ${MAX_REPOS} of your ${many.length} GitHub repositories.`,
+  ]);
+});
+
+test("buildPanel stays under Ghostex's 64 KiB panel limit and says what it left out", () => {
+  const many = (repo) =>
+    Array.from({ length: 50 }, (_, i) => toPr(node({ number: i + 1, title: `${"Long title ".repeat(17)}${i}`, repository: { nameWithOwner: repo } })));
+  const groups = ["o/a", "o/b", "o/c"].map((repo) => ({ repo, title: repo, prs: many(repo) }));
+  const open = "o/c#50";
+  const doc = buildPanel({ groups, loaded: true, open });
+  assert.ok(new TextEncoder().encode(JSON.stringify(doc)).length <= 64 * 1024);
+  const text = JSON.stringify(doc);
+  assert.match(text, /Showing \d+ of 150 pull requests, to fit the panel/);
+  // The PR you expanded stays, with its details.
+  assert.ok(doc.blocks.some((block) => block.id === "detail-actions"));
+  assert.match(text, /#50 /);
+});
+
+test("a PR with more checks than one page uses GitHub's overall result", () => {
+  const paged = (state) =>
+    toPr(node({ commits: { nodes: [{ commit: { statusCheckRollup: { state, contexts: { pageInfo: { hasNextPage: true }, nodes: [run("ci", "SUCCESS")] } } } }] } }));
+  const failing = paged("FAILURE");
+  assert.equal(failing.checks, "fail");
+  assert.ok(failing.blocker);
+  assert.ok(!rowFor(failing).menu.some((item) => item.title.startsWith("Merge")));
+  assert.equal(paged("PENDING").checks, "pending");
+  assert.equal(paged("PENDING").blocker, "Checks are still running.");
+  assert.equal(paged("SUCCESS").checks, "pass");
+  const checks = detailBlocks(paged("SUCCESS")).find((block) => block.id === "detail-checks");
+  assert.match(checks.title, /first 100 checks/);
+});
+
+test("projectRepos keeps a repo once whatever the casing of its remote", async () => {
+  const remotes = { "/a": "https://github.com/Acme/App.git", "/b": "git@github.com:acme/app.git" };
+  const repos = await projectRepos([{ title: "A", path: "/a" }, { title: "B", path: "/b" }], async (path) => remotes[path]);
+  assert.deepEqual(repos, [{ repo: "Acme/App", title: "A" }]);
+});
+
+test("requiredChecks asks GitHub once for a branch, however many PRs ask at the same time", async () => {
+  let calls = 0;
+  const gh = async () => {
+    calls++;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    return JSON.stringify([{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "ci" }] } }]);
+  };
+  const cache = new Map();
+  const results = await Promise.all(Array.from({ length: 10 }, () => requiredChecks("o/r", "main", gh, cache)));
+  assert.equal(calls, 1);
+  assert.ok(results.every((names) => names.length === 1 && names[0] === "ci"));
+  // A failed read isn't cached: the next lookup asks again.
+  const failing = new Map();
+  await requiredChecks("o/x", "main", async () => { throw new Error("404"); }, failing);
+  assert.equal(failing.size, 0);
+});
+
+test("buildPanel keeps as many PRs as fit when not even one per project does", () => {
+  const groups = Array.from({ length: 50 }, (_, g) => {
+    const repo = `${"o".repeat(39)}/${"r".repeat(97)}${String(g).padStart(2, "0")}`;
+    const pr = toPr(node({ title: "t".repeat(190), url: `https://github.com/${repo}/pull/7`, repository: { nameWithOwner: repo } }));
+    return { repo, title: "p".repeat(190), prs: [{ ...pr, requested: true }] };
+  });
+  const doc = buildPanel({ groups, loaded: true });
+  const text = JSON.stringify(doc);
+  assert.ok(new TextEncoder().encode(text).length <= 64 * 1024);
+  assert.doesNotMatch(text, /No open pull requests/);
+  const shown = Number(text.match(/Showing (\d+) of 50 pull requests/)[1]);
+  assert.ok(shown > 0 && shown < 50);
+});
+
+test("a repo reached under two names (renamed or transferred) shows once", async () => {
+  const gh = async () =>
+    JSON.stringify({
+      data: {
+        review: { nodes: [] },
+        r0: { nameWithOwner: "new/app", pullRequests: { nodes: [node({ repository: { nameWithOwner: "new/app" } })] } },
+        r1: { nameWithOwner: "new/app", pullRequests: { nodes: [node({ repository: { nameWithOwner: "new/app" } })] } },
+      },
+    });
+  const { groups } = await fetchPrs([{ repo: "old/app", title: "Old" }, { repo: "new/app", title: "New" }], gh, new Map());
+  assert.equal(groups.filter((group) => group.prs.length > 0).length, 1);
+  const doc = buildPanel({ groups, loaded: true, open: "new/app#7" });
+  const ids = doc.blocks.map((block) => block.id);
+  assert.equal(new Set(ids).size, ids.length);
+});
+
+test("clipping a long title never splits an emoji in half", () => {
+  const pr = toPr(node({ title: `${"a".repeat(195)}🚀🚀🚀` }));
+  const { title } = rowFor(pr);
+  assert.ok(title.isWellFormed());
+  assert.ok([...title].length <= 200);
+});
+
+test("a PR asking for your review again after new commits offers Approve again", () => {
+  const stale = { ...toPr(node({ viewerLatestReview: { state: "APPROVED", commit: { oid: "b".repeat(40) } } })), requested: true };
+  assert.ok(rowFor(stale).menu.some((item) => item.title === "Approve…"));
+});
+
+test("requiredChecks runs at most 4 gh lookups at once", async () => {
+  let active = 0;
+  let most = 0;
+  const gh = async () => {
+    most = Math.max(most, ++active);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    active--;
+    return "[]";
+  };
+  await Promise.all(Array.from({ length: 12 }, (_, i) => requiredChecks("o/r", `b${i}`, gh, new Map())));
+  assert.ok(most <= 4, `ran ${most} at once`);
+});
+
+test("Confirm carries the commit you chose, even after GitHub reports a newer one", () => {
+  const pr = toPr(node({ headRefOid: "b".repeat(40) }));
+  const pending = { kind: "merge", repo: "o/r", number: 7, head: HEAD };
+  const confirm = detailBlocks(pr, pending).find((block) => block.id === "detail-confirm");
+  assert.equal(confirm.items[0].action.extension.data.head, HEAD);
+});
+
+test("a check result GitHub adds later counts as pending, not failed", () => {
+  const pr = toPr(node({ commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [run("new", "SOMETHING_NEW")] } } } }] } }));
+  assert.equal(pr.list[0].state, "pending");
+  assert.equal(pr.checks, "pending");
+  assert.ok(pr.blocker);
+  assert.ok(!rowFor(pr).menu.some((item) => item.title === "Re-run failed checks"));
+  for (const conclusion of ["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "STARTUP_FAILURE"]) {
+    assert.equal(summarize([run("x", conclusion)]).checks, "fail", conclusion);
+  }
+});
+
+test("the review search lists the most recently updated PRs first", async () => {
+  let review;
+  await fetchPrs(REPOS, async (args) => {
+    review = args.find((arg) => arg.startsWith("review="));
+    return JSON.stringify({ data: { review: { nodes: [] }, r0: { pullRequests: { nodes: [] } } } });
+  }, new Map());
+  assert.match(review, /sort:updated-desc/);
+});
+
+test("Re-run is offered only when a failing check has an Actions run it can re-run", () => {
+  const withChecks = (nodes, extra = {}) =>
+    toPr(node({ commits: { nodes: [{ commit: { statusCheckRollup: { ...extra, contexts: { ...extra.contexts, nodes } } } }] } }));
+  const rerun = (pr) => rowFor(pr).menu.some((item) => item.title === "Re-run failed checks");
+  const actionsRun = { checkSuite: { workflowRun: { databaseId: 11, workflow: { id: "W" } } } };
+  assert.ok(rerun(withChecks([run("build", "FAILURE", actionsRun)])));
+  // A failure from another service, or one past the first page of checks: nothing to re-run here.
+  assert.ok(!rerun(withChecks([run("external", "FAILURE")])));
+  const pastFirstPage = withChecks([run("build", "SUCCESS", actionsRun)], { state: "FAILURE", contexts: { pageInfo: { hasNextPage: true } } });
+  assert.equal(pastFirstPage.checks, "fail");
+  assert.ok(!rerun(pastFirstPage));
+});
+
+test("fetchPrs asks GitHub about 5 repos per call, so no answer outgrows gh's output cap", async () => {
+  const repos = Array.from({ length: 12 }, (_, i) => ({ repo: `o/r${i}`, title: `P${i}` }));
+  const calls = [];
+  const gh = async (args) => {
+    const query = args.find((arg) => arg.startsWith("query="));
+    const review = args.some((arg) => arg.startsWith("review="));
+    const names = [...query.matchAll(/(r\d+): repository\(owner: "o", name: "(r\d+)"\)/g)];
+    calls.push({ review, aliases: names.map((m) => m[1]) });
+    const data = review ? { review: { nodes: [] } } : {};
+    for (const [, alias, name] of names) {
+      data[alias] = { nameWithOwner: `o/${name}`, pullRequests: { nodes: [node({ repository: { nameWithOwner: `o/${name}` } })] } };
+    }
+    return JSON.stringify({ data });
+  };
+  const { groups, problems } = await fetchPrs(repos, gh, new Map());
+  // The batches run in parallel: put them back in order before comparing.
+  calls.sort((a, b) => Number(a.aliases[0].slice(1)) - Number(b.aliases[0].slice(1)));
+  assert.deepEqual(calls.map((call) => call.aliases.length), [5, 5, 2]);
+  assert.deepEqual(calls.map((call) => call.review), [true, false, false]);
+  assert.deepEqual(calls.flatMap((call) => call.aliases), repos.map((_, i) => `r${i}`));
+  assert.equal(groups.length, 12);
+  assert.ok(groups.every((group, i) => group.repo === `o/r${i}` && group.prs.length === 1));
+  assert.deepEqual(problems, []);
+});
+
+test("one batch of repos failing doesn't lose the others", async () => {
+  const repos = Array.from({ length: 7 }, (_, i) => ({ repo: `o/r${i}`, title: `P${i}` }));
+  const gh = async (args) => {
+    if (!args.some((arg) => arg.startsWith("review="))) throw new Error("HTTP 502");
+    const data = { review: { nodes: [] } };
+    for (let i = 0; i < 5; i++) data[`r${i}`] = { pullRequests: { nodes: [] } };
+    return JSON.stringify({ data });
+  };
+  const { groups, problems } = await fetchPrs(repos, gh, new Map());
+  assert.equal(groups.length, 7);
+  assert.ok(problems.some((problem) => problem.includes("HTTP 502")));
+});
+
+test("a check waiting on someone's approval reads as awaiting approval, not running", () => {
+  const pr = toPr(node({ commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [run("ci", "SUCCESS"), { __typename: "CheckRun", name: "deploy", status: "WAITING" }] } } } }] } }));
+  assert.equal(pr.checks, "pending");
+  assert.equal(checksLabel(pr), "1 passed · 1 awaiting approval");
+  assert.equal(pr.blocker, "A check is waiting for someone's approval.");
+});
+
+test("repoFromRemote takes only names GitHub allows", () => {
+  assert.equal(repoFromRemote("https://github.com/acme.corp/app.git"), null);
+  assert.equal(repoFromRemote("git@github.com:acme/..git"), null);
+  assert.equal(repoFromRemote("git@github.com:acme/my.app.git"), "acme/my.app");
+});
+
+
+test("the first batch failing keeps the later batches' repos", async () => {
+  const repos = Array.from({ length: 7 }, (_, i) => ({ repo: `o/r${i}`, title: `P${i}` }));
+  const gh = async (args) => {
+    if (args.some((arg) => arg.startsWith("review="))) throw new Error("HTTP 502");
+    return JSON.stringify({ data: { r5: { pullRequests: { nodes: [node({ number: 5 })] } }, r6: { pullRequests: { nodes: [] } } } });
+  };
+  const { groups, problems } = await fetchPrs(repos, gh, new Map());
+  assert.deepEqual(groups.find((g) => g.repo === "o/r5").prs.map((pr) => pr.number), [5]);
+  assert.ok(problems.some((problem) => problem.includes("HTTP 502")));
+  await assert.rejects(fetchPrs(repos, async () => { throw new Error("HTTP 502"); }, new Map()), /HTTP 502/);
+});
+
+test("a renamed repo keeps the lookup that worked, even when the failed one came first", async () => {
+  const repos = [{ repo: "new/app", title: "New" }, ...[1, 2, 3, 4].map((i) => ({ repo: `o/r${i}`, title: `P${i}` })), { repo: "old/app", title: "Old" }];
+  const gh = async (args) => {
+    if (args.some((arg) => arg.startsWith("review="))) throw new Error("HTTP 502");
+    return JSON.stringify({ data: { r5: { nameWithOwner: "new/app", pullRequests: { nodes: [node({ number: 5 })] } } } });
+  };
+  const { groups } = await fetchPrs(repos, gh, new Map());
+  const app = groups.filter((g) => g.repo.endsWith("/app"));
+  assert.deepEqual(app.map((g) => g.prs.map((pr) => pr.number)), [[5]]);
+});
+
+test("a draft PR is not offered for approval, and carryOut refuses to approve one", async () => {
+  const titles = (pr) => rowFor(pr).menu.map((item) => item.title);
+  assert.ok(!titles({ ...toPr(node({ isDraft: true })), requested: true }).includes("Approve…"));
+  const draft = fakeGh({ repo: [node({ isDraft: true })], review: [node({ isDraft: true })] });
+  await assert.rejects(carryOut({ kind: "approve", repo: "o/r", number: 7, head: HEAD }, REPOS, draft.gh), /draft/);
+  assert.equal(draft.calls.length, 0);
+});
+
+test("projectRepos looks up project remotes in parallel and still keeps the first project's name", async () => {
+  let running = 0;
+  let most = 0;
+  const remoteOf = async (path) => {
+    running++;
+    most = Math.max(most, running);
+    await new Promise((resolve) => setTimeout(resolve, path === "/a" ? 10 : 1));
+    running--;
+    return "git@github.com:o/r.git";
+  };
+  const repos = await projectRepos([{ title: "First", path: "/a" }, { title: "Second", path: "/b" }, { title: "Third", path: "/c" }], remoteOf);
+  assert.ok(most > 1);
+  assert.deepEqual(repos, [{ repo: "o/r", title: "First" }]);
+});
+
+test("merge is offered only in the merge states GitHub calls mergeable", () => {
+  for (const state of ["CLEAN", "HAS_HOOKS", "UNSTABLE"]) assert.equal(toPr(node({ mergeStateStatus: state })).blocker, null, state);
+  for (const state of ["UNKNOWN", "DIRTY", "DRAFT", null]) assert.ok(toPr(node({ mergeStateStatus: state })).blocker, String(state));
+});

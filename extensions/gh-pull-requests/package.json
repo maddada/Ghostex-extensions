@@ -1,0 +1,9 @@
+{
+  "name": "gh-pull-requests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "build": "mkdir -p dist && cp src/server.mjs dist/server.mjs"
+  }
+}
