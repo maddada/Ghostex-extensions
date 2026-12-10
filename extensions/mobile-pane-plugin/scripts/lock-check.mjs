@@ -68,7 +68,7 @@ assert.equal((await holders(dir))["emulator-5554"].project, "b");
 await release(dir, B, "emulator-5554", stub);
 assert.deepEqual(down.splice(0), ["emulator-5554"]);
 
-// the real shutdown is off by default, and leaves alone what Mobile Pane did not start: phones, and emulators started elsewhere
+// the real shutdown is off by default, and leaves alone what Mobile Emulators did not start: phones, and emulators started elsewhere
 const { getSettings, shutdownFor } = await import("../src/idle-shutdown.mjs");
 assert.equal((await getSettings(dir)).shutdownIdle, false);
 for (const id of ["192.168.1.20:37123", "adb-R5CT123-abc._adb-tls-connect._tcp", "R5CT123ABC", "emulator-5590"]) assert.equal(await shutdownFor(dir)(id), undefined);

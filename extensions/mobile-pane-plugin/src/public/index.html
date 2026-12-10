@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="mobile-pane-key" content="__MOBILE_PANE_KEY__">
-<title>Mobile Pane</title>
+<title>Mobile Emulators</title>
 <script>
   // The server writes a per-launch key into this page and refuses POSTs and streams without it
   // (server.mjs). Every same-origin request of the page, run.js included, carries it.
@@ -161,6 +161,7 @@
   #runBar .phase { display: inline-flex; align-items: center; gap: 5px; flex: none; font-size: 12px; color: var(--muted); white-space: nowrap; }
   #runBar .phase .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--good); flex: none; }
   #runBar .phase.bad .dot { background: var(--bad); }
+  #runBar .phase.idle .dot { background: var(--muted); }
   #runBar .phase[hidden], #runBar .meta[hidden], #runBar .btn[hidden], #runInstallRow[hidden] { display: none; }
   #runBar .meta { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
   #runPanel .lbl { flex: none; color: var(--muted); font-size: 12px; }
@@ -300,7 +301,7 @@ const request = (obj) => send(JSON.stringify(obj));
 /** Every device the switcher can show: adb devices and booted/booting simulators. */
 function toTargets(devices, sims) {
   return [
-    ...devices.map((d) => ({ key: `android:${d.serial}`, kind: "android", id: d.serial, short: d.model || d.serial, label: `${d.model} (${d.serial})`, ready: d.state === "device", note: d.state })),
+    ...devices.map((d) => ({ key: `android:${d.serial}`, kind: "android", id: d.serial, short: d.name || d.model || d.serial, label: `${d.name || d.model} (${d.serial})`, ready: d.state === "device", note: d.state })),
     ...sims.filter((s) => s.state !== "stopped").map((s) => ({ key: `ios:${s.udid}`, kind: "ios", id: s.udid, short: s.name, label: `${s.name} (${s.runtime})`, ready: s.state === "running", note: s.state })),
   ];
 }
@@ -372,6 +373,14 @@ async function loadTargets(preferKey) {
     return;
   }
   if (pick.key !== current?.key || !worker) start(pick);
+}
+
+/** After a stream closed: reread the Running list, and clear the toolbar when that device is gone. */
+async function forgetGoneDevice(key) {
+  const [devices, sims] = await Promise.all([fetch("/devices").then((r) => r.json()), fetch("/sims").then((r) => r.json())]);
+  const targets = toTargets(devices, sims);
+  if (current?.key === key && !worker && !targets.some((t) => t.key === key && t.ready)) stop();
+  renderRunning(targets, current?.key);
 }
 
 function stop() {
@@ -453,7 +462,11 @@ function start(target, opts = {}) {
     } else if (data.type === "closed") {
       worker?.terminate(); // ↻ or picking the device starts it again
       worker = null;
+      // The device may have stopped: no live dot without a stream, and the device menu forgets a
+      // device that is gone (without reconnecting on its own).
+      $("switchDot").hidden = true;
       setStatus("Stream closed. Reconnect from the device menu.", true);
+      forgetGoneDevice(target.key).catch(() => {});
     }
   };
   const streamUrl = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/video?${query}&key=${window.MOBILE_PANE_KEY}`;

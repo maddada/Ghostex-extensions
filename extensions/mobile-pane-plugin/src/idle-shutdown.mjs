@@ -1,6 +1,6 @@
 // "Shut down emulators when a project is done": the setting, and what a shutdown means for each device kind.
 // The setting lives in the data dir (not the view's localStorage) because the agent CLI and the server both read it.
-// Off by default. When on, only emulators and Simulators that Mobile Pane itself started are shut down, and
+// Off by default. When on, only emulators and Simulators that Mobile Emulators itself started are shut down, and
 // never one somebody used in the viewer (input, or a pane showing it) in the last few minutes.
 import { mkdir, readFile, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -24,7 +24,7 @@ export async function saveSettings(dataDir, { shutdownIdle }) {
   return next;
 }
 
-// ---- devices Mobile Pane started: { <serial or udid>: <AVD name or "ios"> } -----------------------
+// ---- devices Mobile Emulators started: { <serial or udid>: <AVD name or "ios"> } -----------------------
 
 async function started(dataDir) {
   return JSON.parse(await readFile(startedFile(dataDir), "utf8").catch(() => "{}"));
@@ -70,7 +70,7 @@ async function recentlyUsed(dataDir, id) {
 
 /**
  * The shutdown `release` and `sweep` call: an Android emulator (`emulator-5554`) or iOS Simulator (a UUID) that
- * Mobile Pane started and nobody used in the viewer lately. Real phones, USB or Wi-Fi, are never touched.
+ * Mobile Emulators started and nobody used in the viewer lately. Real phones, USB or Wi-Fi, are never touched.
  */
 export function shutdownFor(dataDir) {
   return async (id) => {

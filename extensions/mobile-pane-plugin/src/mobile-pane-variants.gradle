@@ -1,4 +1,4 @@
-// Mobile Pane: prints one tab-separated line per installable variant of every Android app module:
+// Mobile Emulators: prints one tab-separated line per installable variant of every Android app module:
 // MOBILE_PANE_VARIANT <module path> <variant> <flavor> <build type> <applicationId> <install task>
 // Needs AGP 7+ (androidComponents). Run with --no-configuration-cache.
 allprojects { p ->

@@ -68,13 +68,20 @@ async function emulatorEnv() {
   return (await exists(xdg)) ? { ...env, ANDROID_AVD_HOME: xdg } : undefined;
 }
 
-/** `adb devices -l` → [{ serial, state, model }] */
+// serial → AVD name of a running emulator; forgotten when the serial leaves `adb devices` (its port can
+// be reused by another AVD later).
+const avdNames = new Map();
+
+/**
+ * `adb devices -l` → [{ serial, state, model, name }]. `name` is what the pane shows: an emulator's AVD
+ * name (the name Devices lists it by, e.g. "Pixel 8 API 35"), otherwise the phone's model.
+ */
 export async function listDevices() {
   const { adb } = await androidSdk();
   if (!adb) return [];
   const { ok, stdout } = await run(adb, ["devices", "-l"]);
   if (!ok) return [];
-  return stdout
+  const devices = stdout
     .split("\n")
     .slice(1)
     .filter(Boolean)
@@ -83,6 +90,16 @@ export async function listDevices() {
       const model = rest.find((r) => r.startsWith("model:"))?.slice(6).replaceAll("_", " ");
       return { serial, state, model: model ?? serial };
     });
+  for (const serial of avdNames.keys()) if (!devices.some((d) => d.serial === serial)) avdNames.delete(serial);
+  await Promise.all(
+    devices
+      .filter((d) => d.serial.startsWith("emulator-") && d.state === "device" && !avdNames.has(d.serial))
+      .map(async (d) => {
+        const name = (await run(adb, ["-s", d.serial, "emu", "avd", "name"])).stdout.split("\n")[0].trim();
+        if (name) avdNames.set(d.serial, name);
+      }),
+  );
+  return devices.map((d) => ({ ...d, name: avdNames.get(d.serial)?.replaceAll("_", " ") ?? d.model }));
 }
 
 /** Current display rotation 0-3 (quarter turns). Android 10+ reports it in the window manager dump. */

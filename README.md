@@ -36,9 +36,13 @@ extensions/<extension-id>/
 - `tooling/validate.mjs` validates manifests (and a sidebar extension's panel
   files) without third-party dependencies; `--panel <file>` checks one panel.
 - `extensions/` contains published extensions, one kebab-case folder per id.
+- `tooling/store-featured.json` lists the extensions Ghostex's Settings >
+  Extensions > Staff picks shows first, in order; `"new": true` gives one a New
+  pill.
 
 The manifest `name` must exactly match its folder name. Extension icons are
-author-provided SVG files. Store screenshots belong in `metadata/`; audited
+author-provided SVG files. Store screenshots (PNG, JPEG, GIF or WebP) belong in `metadata/`; the
+catalog build publishes them as files of the store release; audited
 source belongs in `src/`; the self-contained runnable output belongs in
 `dist/`. A `server.url` extension ships no code, so it has neither `src/` nor
 `dist/` — only the manifest, icon, README, and changelog.

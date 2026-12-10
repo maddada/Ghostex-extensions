@@ -160,15 +160,40 @@ function extensionDirectories() {
     .sort();
 }
 
-function screenshotPaths(extensionDir, logicalDir = extensionDir) {
+// The store screenshots (metadata/*.png and the like), published as files of the store release next to
+// the catalogs, so each catalog entry names them by file name and Ghostex finds them the way it finds
+// every catalog file: relative to the catalog's address. (Paths inside this repository, which the
+// catalogs listed before, pointed into the release where no such file was, so no screenshot showed.)
+function publishScreenshots(extensionDir, manifest) {
   const metadataDir = join(extensionDir, 'metadata');
   return listFiles(metadataDir)
     .filter(({ archivePath }) =>
       screenshotExtensions.has(archivePath.slice(archivePath.lastIndexOf('.')).toLowerCase())
     )
-    .map(({ absolutePath }) =>
-      normalizeRelativePath(relative(repositoryRoot, join(logicalDir, relative(extensionDir, absolutePath))))
-    );
+    .map(({ absolutePath, archivePath }) => {
+      const file = `${manifest.name}-${manifest.version}-screenshot-${archivePath.replaceAll('/', '-')}`;
+      writeFileSync(join(outputRoot, file), readFileSync(absolutePath));
+      return file;
+    });
+}
+
+// tooling/store-featured.json: the extensions the store puts first (Ghostex's Staff picks), in order,
+// each optionally marked new. Written into their catalog entries as `featured` (1 is first) and
+// `new`; Ghostex that does not know the fields ignores them.
+function applyStoreFeatured(entries) {
+  const path = join(dirname(fileURLToPath(import.meta.url)), 'store-featured.json');
+  if (!existsSync(path)) return;
+  const featured = JSON.parse(readFileSync(path, 'utf8')).featured ?? [];
+  if (!Array.isArray(featured)) throw new Error('tooling/store-featured.json: featured must be a list');
+  featured.forEach((item, index) => {
+    if (typeof item?.id !== 'string') throw new Error('tooling/store-featured.json: every featured item needs an id');
+    const matching = entries.filter((entry) => entry.name === item.id);
+    if (matching.length === 0) throw new Error(`tooling/store-featured.json names ${item.id}, which is not an extension here`);
+    for (const entry of matching) {
+      entry.featured = index + 1;
+      if (item.new === true) entry.new = true;
+    }
+  });
 }
 
 function catalogEntry(extensionDir, mergeDate, logicalDir = extensionDir) {
@@ -216,7 +241,7 @@ function catalogEntry(extensionDir, mergeDate, logicalDir = extensionDir) {
     ...manifest,
     readme: normalizeRelativePath(relative(repositoryRoot, join(logicalDir, 'README.md'))),
     changelog: normalizeRelativePath(relative(repositoryRoot, join(logicalDir, 'CHANGELOG.md'))),
-    screenshots: screenshotPaths(extensionDir, logicalDir),
+    screenshots: publishScreenshots(extensionDir, manifest),
     zip: zipName,
     sha256,
     sourceUrl: `${sourceBaseUrl}/${normalizeRelativePath(relative(repositoryRoot, logicalDir))}`,
@@ -328,6 +353,7 @@ export function buildCatalog() {
   //   nothing is built from its pinned commit (tooling/v2-pins.json).
   // - catalog-v3.json (gxserver's DEFAULT_EXTENSIONS_CATALOG_URL): every extension at its newest.
   const everything = extensionDirectories().map((extensionDir) => catalogEntry(extensionDir, mergeDate));
+  applyStoreFeatured(everything);
   const catalog = {
     schemaVersion: 1,
     publishedAt: mergeDate,

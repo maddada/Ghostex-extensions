@@ -12,7 +12,7 @@ if [ -z "$node_bin" ]; then
   done
 fi
 if [ -z "$node_bin" ]; then
-  echo "Mobile Pane needs Node.js 22 or newer; none was found on PATH or in nvm, Herd, fnm, Volta or Homebrew." >&2
+  echo "Mobile Emulators needs Node.js 22 or newer; none was found on PATH or in nvm, Herd, fnm, Volta or Homebrew." >&2
   exit 127
 fi
 exec "$node_bin" "$dir/server.mjs" "$@"

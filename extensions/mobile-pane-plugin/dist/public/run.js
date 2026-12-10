@@ -468,6 +468,8 @@ export function initRun({ getTarget }) {
     const phaseLabel = job ? (job.error ? `${job.phase} · ${job.error}` : job.phase) : project ? "Ready" : "";
     phase.hidden = !phaseLabel;
     phase.classList.toggle("bad", Boolean(job?.error) || job?.phase === "failed");
+    // Green only while something runs; Ready and Stopped are grey.
+    phase.classList.toggle("idle", !isActive(job) && !phase.classList.contains("bad"));
     phaseValue.textContent = phaseLabel;
 
     const showDevice = Boolean(job && job.kind !== "install" && job.serial && job.serial !== target?.id);

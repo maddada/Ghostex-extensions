@@ -43,7 +43,7 @@ function paneSessionRef() {
 }
 
 /**
- * Asks Ghostex to show the Mobile Pane view beside the agent's chat, through the supported CLI: Ghostex
+ * Asks Ghostex to show the Mobile Emulators view beside the agent's chat, through the supported CLI: Ghostex
  * shows the user an Open toast first unless they let agents open pages without asking. One request,
  * fire and forget; an older Ghostex without `extensions open` just leaves the pane closed.
  */
@@ -72,7 +72,7 @@ async function settled(all) {
 async function listedDevices() {
   const [android, sims] = await Promise.all([listDevices(), listSims()]);
   return [
-    ...android.map((d) => ({ device: d.serial, platform: "android", name: d.model, state: d.state === "device" ? "ready" : d.state })),
+    ...android.map((d) => ({ device: d.serial, platform: "android", name: d.name, state: d.state === "device" ? "ready" : d.state })),
     ...sims.filter((s) => s.state !== "stopped").map((s) => ({ device: s.udid, platform: "ios", name: `${s.name} (${s.runtime})`, state: s.state === "running" ? "ready" : s.state })),
   ];
 }
@@ -269,7 +269,7 @@ export const HELP = {
   key: "{device?, key}: home, back (Android), recents, enter, delete, … ",
   install: "{device?, path}: absolute path to an .apk (Android) or a built .app folder (iOS Simulator).",
   launch: "{device?, app}: package name (Android) or bundle id (iOS).",
-  release: "{device?} → {released: [device ids]}. Call it when you finish testing so other projects can use the device. If the user turned on \"Shut down emulators started here\" in Devices, an emulator or Simulator that Mobile Pane started, nobody else waits for and nobody used in the pane lately is shut down (never a real phone). tap, swipe, type, key, install and launch lock the device for your project; another project's agent waits (up to `wait` seconds, default 600) until you release or stop acting for 3 minutes.",
+  release: "{device?} → {released: [device ids]}. Call it when you finish testing so other projects can use the device. If the user turned on \"Shut down emulators started here\" in Devices, an emulator or Simulator that Mobile Emulators started, nobody else waits for and nobody used in the pane lately is shut down (never a real phone). tap, swipe, type, key, install and launch lock the device for your project; another project's agent waits (up to `wait` seconds, default 600) until you release or stop acting for 3 minutes.",
 };
 
 export const ACTIONS = { devices, screenshot, tap, swipe, type, key, install, launch, ui, release };

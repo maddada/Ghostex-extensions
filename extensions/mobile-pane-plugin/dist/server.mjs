@@ -1,4 +1,4 @@
-// Mobile Pane server: serves the viewer, lists devices and streams scrcpy H.264 over WebSocket.
+// Mobile Emulators server: serves the viewer, lists devices and streams scrcpy H.264 over WebSocket.
 import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -321,7 +321,18 @@ async function rotateDevice(serial, session) {
 // from a separate listener that serves only that page, so the `adb reverse` a phone needs to reach it
 // never exposes this server to the phone's apps; the reverse and the listener close when the bench ends.
 
-let bench = null; // { serial, adb, port, server, timer }
+let bench = null; // { serial, adb, port, server, timer, browser?, sim?, safariWasRunning? }
+
+/** The package of the activity in front on an Android device ("" when it can't be read). */
+async function foregroundPackage(adb, serial) {
+  const out = (await run(adb, ["-s", serial, "shell", "dumpsys", "activity", "activities"])).stdout;
+  return out.match(/(?:topResumedActivity|mResumedActivity|ResumedActivity)[^\n]*?\s([\w.]+)\/[\w.$]+/)?.[1] ?? "";
+}
+
+/** Whether Safari is running on a booted Simulator. */
+async function safariRunning(udid) {
+  return (await run("xcrun", ["simctl", "spawn", udid, "launchctl", "list"])).stdout.includes("com.apple.mobilesafari");
+}
 
 async function closeBench() {
   const b = bench;
@@ -329,7 +340,15 @@ async function closeBench() {
   if (!b) return;
   clearTimeout(b.timer);
   b.server.close();
-  if (b.serial) await run(b.adb, ["-s", b.serial, "reverse", "--remove", `tcp:${b.port}`]);
+  // Leave the device as it was: the test page goes away with the browser it opened in, unless the
+  // user has moved on to another app (Android) or Safari was already open before (iOS).
+  if (b.serial) {
+    if (b.browser && (await foregroundPackage(b.adb, b.serial)) === b.browser) {
+      await run(b.adb, ["-s", b.serial, "shell", "input", "keyevent", "KEYCODE_BACK"]);
+    }
+    await run(b.adb, ["-s", b.serial, "reverse", "--remove", `tcp:${b.port}`]);
+  }
+  if (b.sim && !b.safariWasRunning) await run("xcrun", ["simctl", "terminate", b.sim, "com.apple.mobilesafari"]);
 }
 
 async function openTouchTest({ kind, id }) {
@@ -345,6 +364,7 @@ async function openTouchTest({ kind, id }) {
   const url = `http://127.0.0.1:${benchPort}/`;
   if (kind === "ios") {
     if (!(await listSims()).some((s) => s.udid === id && s.state !== "stopped")) throw new Error("simulator not booted");
+    Object.assign(bench, { sim: id, safariWasRunning: await safariRunning(id) });
     const r = await run("xcrun", ["simctl", "openurl", id, url]);
     if (!r.ok) throw new Error(r.stderr || "simctl openurl failed");
     return;
@@ -355,8 +375,13 @@ async function openTouchTest({ kind, id }) {
   const rev = await run(adb, ["-s", id, "reverse", `tcp:${benchPort}`, `tcp:${benchPort}`]);
   if (!rev.ok) throw new Error(rev.stderr || "adb reverse failed");
   Object.assign(bench, { serial: id, adb });
-  const r = await run(adb, ["-s", id, "shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", url]);
+  const before = await foregroundPackage(adb, id);
+  const r = await run(adb, ["-s", id, "shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", url]);
   if (!r.ok) throw new Error(r.stderr || "am start failed");
+  // The browser that showed the page, so closing the bench backs out of it (Chrome closes a tab an
+  // app opened when you press Back on it) and nothing else.
+  const browser = await foregroundPackage(adb, id);
+  if (browser && browser !== before && bench?.serial === id) bench.browser = browser;
 }
 
 // Ghostex stopping the server mid-bench: remove the reverse before exiting (exit handlers must be synchronous).

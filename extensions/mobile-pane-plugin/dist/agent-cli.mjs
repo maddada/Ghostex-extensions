@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Agent CLI: node agent-cli.mjs <action> ['<json>']  → prints one JSON answer, exit 1 on error.
-// Runs the actions in the caller's process, so it works whether or not the Mobile Pane view is open.
-// (`ghostex extensions message` only reaches sidebar extensions; Mobile Pane is a view.)
+// Runs the actions in the caller's process, so it works whether or not the Mobile Emulators view is open.
+// (`ghostex extensions message` only reaches sidebar extensions; Mobile Emulators is a view.)
 import { ACTIONS, HELP } from "./agent-actions.mjs";
 import { defaultDataDir } from "./android.mjs";
 

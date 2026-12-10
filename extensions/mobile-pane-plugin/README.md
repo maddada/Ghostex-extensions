@@ -1,4 +1,4 @@
-# Mobile Pane
+# Mobile Emulators
 
 A Ghostex view that mirrors and controls Android phones, Android emulators and iOS
 Simulators: live screen in a device frame, touch, keyboard and input methods, clipboard both
