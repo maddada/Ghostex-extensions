@@ -19,8 +19,7 @@ tap it to see every check and merge, approve or re-run it. Needs Ghostex 11.8 or
 - **Blocked:** GitHub won't merge the pull request yet because of the branch's rules, such
   as a required review, or a required check that never reported. A required check from the
   branch's rulesets that never reported is listed as **expected**. (Required checks from
-  classic branch protection aren't listed, but GitHub still reports the pull request as
-  blocked.)
+  classic branch protection are listed too, when GitHub shows them to you.)
 - It refreshes every minute, or when you tap **Refresh**.
 
 The panel opens from its own sidebar button and as a side panel.
@@ -33,8 +32,19 @@ and these buttons:
 - **Merge (squash)…**, when the pull request is not a draft, its checks pass and GitHub
   says it can merge. Otherwise the buttons say why it can't merge yet. It always squashes,
   so in a repository that doesn't allow squash merging, merge on GitHub instead.
+- **Approve and re-run checks…**, for a pull request that GitHub reports as blocked, that
+  someone else opened (not a draft), in a repository where you have write access, when a check
+  is failing or required but missing, and you have not approved its latest commit. A failing
+  check from a GitHub App (an approval-gate bot, say) has no Actions run, which is why
+  this button exists. It approves first, pinned to the commit you saw, and re-runs only if the
+  approval succeeded. The confirmation names the workflows it will re-run. It is offered
+  instead of plain **Approve…**, never beside it.
 - **Approve…**, for a pull request waiting on your review that you have not approved at its
-  latest commit. Not offered for drafts.
+  latest commit, and also for a blocked one (same rules as above) with no failing or missing
+  check, or no run to re-run, even when nobody requested your review. Not offered for drafts.
+- **Re-run checks**, once you have approved the latest commit of such a pull request and a
+  check is still failing or missing: re-runs without approving again. It asks first only when
+  it would re-run every run (see below).
 - **Re-run failed checks**, when a GitHub Actions check failed: re-runs the failed jobs of
   the Actions runs behind the pull request's failing checks, and no other runs. Checks from
   other services, and failures past the first 100 checks, can't be re-run from here.
@@ -45,7 +55,18 @@ and these buttons:
 
 Right-click a row for the same actions as a menu.
 
-Merge and approve ask you to confirm first: Confirm and Cancel replace that pull request's
+**Which runs are re-run** (the two buttons above): the Actions runs behind the pull request's
+checks whose workflow or check name contains "review" (but not "preview"); when there are none,
+every run behind them, unless the pull request has more than 100 checks, since a review run
+could hide past the first 100. Each is re-run whole (`gh run rerun <id>`), not just its failed
+jobs. A run is skipped while any of its checks is unfinished, and when it is over 30 days old
+(GitHub refuses those). If the approval worked but a re-run failed, the message says so.
+The confirmation lists those workflows and remembers them: if the pull request's runs differ
+when you confirm, nothing is approved or re-run, and it says the pull request changed.
+**Re-run checks** goes straight away only on a review run, and asks first when it would re-run
+every run. If one of several re-runs fails, the message says how many went.
+
+Merge, approve and approve-and-re-run ask you to confirm first: Confirm and Cancel replace that pull request's
 buttons, under its row. The question goes away if you open another pull request or leave it
 for two minutes. Before acting, the extension checks the pull
 request again with GitHub: it must still be open, still be on the commit you saw, and (for a
@@ -77,8 +98,10 @@ uses its own saved login. It only ever runs:
 - `gh api graphql` (a read-only query) and `gh api repos/<repo>/rules/branches/<branch>` (a
   read of the branch's rulesets, for blocked pull requests);
 - `gh pr merge`, and `gh api --method POST repos/<repo>/pulls/<number>/reviews` (an
-  approval pinned to the commit you saw), only after you confirm;
-- `gh run rerun --failed`, for the runs behind the failing checks;
+  approval pinned to the commit you saw), only after you confirm (also as part of Approve and
+  re-run checks);
+- `gh run rerun --failed`, for the runs behind the failing checks, and `gh run rerun <id>`
+  (whole run), after you confirm Approve and re-run checks or tap Re-run checks;
 - `gh api --method PUT repos/<repo>/pulls/<number>/update-branch` (pinned to the commit you
   saw), when you tap Update branch.
 
@@ -94,9 +117,11 @@ Ghostex shows a panel of up to 64 KiB. When every pull request wouldn't fit, the
 the same smaller number from each project, or, when not even one each fits, as many as fit in
 order. It always keeps the one you expanded, and says how many it shows.
 
-It lists required checks that never reported ("expected") only from the base branch's
-rulesets. Checks required by classic branch protection aren't read, so a pull request they
-block still shows as blocked, without those expected checks.
+It lists required checks that never reported ("expected") from the base branch's rulesets, and
+from its classic branch protection when GitHub shows that rule to you. Where GitHub hides
+it (it generally needs admin access), a check required only that way isn't listed, so
+Approve and re-run checks isn't offered for a pull request blocked only by such a check;
+plain Approve still is.
 
 ## Credits
 

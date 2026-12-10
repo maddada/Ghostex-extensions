@@ -3,7 +3,7 @@
   "name": "gh-pull-requests",
   "title": "GitHub Pull Requests",
   "description": "Open pull requests for each of your projects' GitHub repos, and the ones waiting on your review, with check status. Merge, approve or re-run them from the sidebar.",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "author": "joshmuthumani",
   "icon": "icon.svg",
   "categories": [

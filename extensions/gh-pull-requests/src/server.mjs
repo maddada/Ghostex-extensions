@@ -20,12 +20,13 @@ export const PANEL_ROUTES = ["panel", "panel?surface=sidePanel"];
 
 const PR_FIELDS = `
   ... on PullRequest {
-    number title url isDraft mergeable mergeStateStatus baseRefName reviewDecision headRefOid
-    repository { nameWithOwner }
-    viewerLatestReview { state commit { oid } }
+    number title url isDraft viewerDidAuthor mergeable mergeStateStatus baseRefName reviewDecision headRefOid
+    repository { nameWithOwner viewerPermission }
+    baseRef { branchProtectionRule { requiredStatusCheckContexts } }
+    latestOpinionatedReviews(first: 100) { nodes { viewerDidAuthor state commit { oid } } }
     commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage } nodes {
       __typename
-      ... on CheckRun { name status conclusion detailsUrl checkSuite { createdAt workflowRun { databaseId workflow { id } } } }
+      ... on CheckRun { name status conclusion detailsUrl checkSuite { createdAt status workflowRun { databaseId workflow { id name } } } }
       ... on StatusContext { context state targetUrl }
     } } } } } }
   }`;
@@ -161,7 +162,8 @@ export function summarize(rollup) {
     else state = "pending";
     counts[state]++;
     const run = c.checkSuite?.workflowRun?.databaseId ?? null; // the Actions run behind a check, if any
-    list.push({ name: c.name ?? c.context ?? "check", state, url: c.detailsUrl || c.targetUrl || null, run });
+    const workflowName = c.checkSuite?.workflowRun?.workflow?.name ?? null;
+    list.push({ name: c.name ?? c.context ?? "check", state, url: c.detailsUrl || c.targetUrl || null, run, workflow: workflowName, suite: c.checkSuite?.status ?? null, at: Date.parse(createdAt ?? "") || null });
   }
   let checks;
   if (list.length === 0) checks = "none";
@@ -276,6 +278,16 @@ export function checksLabel({ checks, counts }) {
 /** GitHub's overall check result, for a PR with more checks than one page holds. */
 const OVERALL = { FAILURE: "fail", ERROR: "fail", PENDING: "pending", EXPECTED: "pending" };
 
+/**
+ * Your standing approval or change request at the PR's current head, else null. A comment
+ * review doesn't count (latestOpinionatedReviews has none), and a review of an older commit
+ * doesn't either: the author may be asking you to review again.
+ */
+function myReview(node) {
+  const mine = node.latestOpinionatedReviews?.nodes?.find((review) => review?.viewerDidAuthor);
+  return mine?.commit?.oid === node.headRefOid ? mine.state : null;
+}
+
 /** One open PR, from a repo's list or the review search, as the PR this extension works with. */
 export function toPr(node) {
   const statusCheckRollup = node.commits?.nodes?.[0]?.commit?.statusCheckRollup;
@@ -291,14 +303,19 @@ export function toPr(node) {
     title: node.title,
     url: node.url,
     draft: node.isDraft,
+    // Only a PR GitHub says someone else opened: unknown counts as yours, so no approve button.
+    theirs: node.viewerDidAuthor === false,
     mergeable: node.mergeable,
     mergeState: node.mergeStateStatus ?? null,
     base: node.baseRefName,
     review: node.reviewDecision ?? null,
     head: node.headRefOid,
     moreChecks,
-    // A review of an older commit doesn't count: the author may be asking you to review again.
-    myReview: node.viewerLatestReview?.commit?.oid === node.headRefOid ? node.viewerLatestReview.state : null,
+    // Re-running a run needs write access; a read-only viewer's approval would post for nothing.
+    canWrite: ["WRITE", "MAINTAIN", "ADMIN"].includes(node.repository.viewerPermission),
+    // Required checks from classic branch protection, when GitHub shows them to this viewer.
+    classic: node.baseRef?.branchProtectionRule?.requiredStatusCheckContexts ?? [],
+    myReview: myReview(node),
     ...summary,
   };
   pr.blocker = blocker(pr);
@@ -330,7 +347,7 @@ export async function fetchPrs(allRepos, runGh = gh, cache = requiredCache) {
     Promise.all(
       prs(nodes).map(async (pr) =>
         pr.mergeState === "BLOCKED" && pr.base && !pr.moreChecks
-          ? withRequired(pr, await requiredChecks(pr.repo, pr.base, runGh, cache))
+          ? withRequired(pr, [...new Set([...pr.classic, ...(await requiredChecks(pr.repo, pr.base, runGh, cache))])])
           : pr,
       ),
     );
@@ -388,12 +405,61 @@ export function failedRuns(pr) {
   return [...new Set(pr.list.filter((c) => c.state === "fail" && Number.isInteger(c.run)).map((c) => c.run))];
 }
 
+/** GitHub refuses to re-run a workflow run older than this. */
+const RERUN_WINDOW_MS = 30 * 24 * 3600_000;
+
+/**
+ * The Actions runs to go again for a PR: those behind its checks whose workflow or check name
+ * contains "review" (not "preview"); when no run matches, every run, unless the PR has checks
+ * past the first page, which could hide the review run. A run is left out while any of its
+ * checks or its suite is unfinished, or when it is too old to re-run.
+ * Returns { runs, names, fallback }.
+ */
+export function rerunnable(pr) {
+  const byRun = new Map();
+  for (const c of pr.list) if (Number.isInteger(c.run)) byRun.set(c.run, [...(byRun.get(c.run) ?? []), c]);
+  const all = [...byRun];
+  const review = all.filter(([, checks]) => checks.some((c) => /(?<!p)review/i.test(`${c.name} ${c.workflow ?? ""}`)));
+  const fallback = review.length === 0 && !pr.moreChecks;
+  const done = (review.length > 0 ? review : fallback ? all : []).filter(([, checks]) =>
+    checks.every(
+      (c) => ["pass", "fail", "skipped"].includes(c.state) && c.suite === "COMPLETED" && !(c.at && Date.now() - c.at > RERUN_WINDOW_MS),
+    ),
+  );
+  const names = [...new Set(done.map(([id, checks]) => checks.find((c) => c.workflow)?.workflow ?? checks[0].name ?? `run ${id}`))];
+  return { runs: done.map(([id]) => id), names, fallback };
+}
+
+/**
+ * What the approve buttons can do for a PR, shared by the buttons and carryOut. The PR must be
+ * open, not a draft, someone else's, writable by you and BLOCKED. Then, with a check failing or
+ * missing and a run to go again: { kind: "approve-rerun" | "rerun-all" (once you approved this
+ * commit), runs, names, fallback }. Otherwise { kind: "approve" } for one you haven't approved, or
+ * { refuse } with why not.
+ */
+export function approvalPlan(pr) {
+  if (pr.draft) return { refuse: "It is a draft; it isn't ready for review." };
+  if (!pr.theirs) return { refuse: "You can only approve a pull request someone else opened." };
+  if (!pr.canWrite) return { refuse: "You need write access to the repository to approve and re-run." };
+  if (pr.mergeState === "UNKNOWN") return { refuse: "GitHub is still working out whether it is blocked." };
+  if (pr.mergeState !== "BLOCKED") return { refuse: "It is not blocked." };
+  const approved = pr.myReview === "APPROVED";
+  const missing = pr.list.some((c) => c.state === "fail" || c.expected);
+  const picked = missing ? rerunnable(pr) : null;
+  if (picked?.runs.length > 0) return { kind: approved ? "rerun-all" : "approve-rerun", ...picked };
+  if (approved) return { refuse: missing ? "It has no completed GitHub Actions run to re-run." : "No check is failing or missing, so there is nothing to re-run." };
+  return { kind: "approve" };
+}
+
 /** What you can do with a PR right now: [title, icon, extension action name], in button order. */
 export function actionsFor(pr) {
   const actions = [];
   if (pr.mergeState === "BEHIND") actions.push(["Update branch", "git-pull-request", "update"]);
   if (!pr.blocker) actions.push(["Merge (squash)…", "git-merge", "merge"]);
-  if (pr.requested && !pr.draft && pr.myReview !== "APPROVED") actions.push(["Approve…", "check", "approve"]);
+  const plan = approvalPlan(pr);
+  if (plan.kind === "approve-rerun") actions.push(["Approve and re-run checks…", "check", "approve-rerun"]);
+  else if (plan.kind === "rerun-all") actions.push(["Re-run checks", "refresh", "rerun-all"]);
+  else if (plan.kind === "approve" || (pr.requested && !pr.draft && pr.myReview !== "APPROVED")) actions.push(["Approve…", "check", "approve"]);
   if (failedRuns(pr).length > 0) actions.push(["Re-run failed checks", "refresh", "rerun"]);
   return actions;
 }
@@ -425,14 +491,34 @@ export function rowFor(pr, open = false) {
 /** How long a merge or approve confirmation waits for you before it goes away. */
 export const PENDING_MS = 2 * 60 * 1000;
 
+/** What a re-run would run, for a confirmation: the workflows, and that it is every one when no review workflow was found. */
+function rerunText({ names = [], fallback = false }) {
+  const list = names.join(", ");
+  return fallback ? `every completed workflow run, whole, as none is a review run: ${list}` : `the review workflow run${names.length === 1 ? "" : "s"}, whole: ${list}`;
+}
+
+/** The run ids of a plan as one order-independent string: what a confirmation pins. */
+export const runKey = (runs) => [...runs].sort((a, b) => a - b).join(",");
+
 /** Confirm and Cancel, in place of a PR's buttons, while a merge or approval of it waits for you. */
-function confirmBlock(pr, pending) {
+function confirmBlocks(pr, pending) {
   const merge = pending.kind === "merge";
-  const verb = merge ? "Squash-merge" : "Approve";
-  return {
+  const both = pending.kind === "approve-rerun";
+  const verb = pending.kind === "rerun-all" ? "Re-run" : both ? "Approve and re-run" : merge ? "Squash-merge" : "Approve";
+  const question = {
+    merge: `Squash-merge #${pr.number} into its base branch?`,
+    "approve-rerun": `Approve #${pr.number} and re-run its checks?`,
+    "rerun-all": `Re-run checks on #${pr.number}?`,
+  }[pending.kind] ?? `Approve #${pr.number}?`;
+  // The workflows go in a text block: a button title is cut at 200 characters by Ghostex. They
+  // are the ones saved when you tapped, which are the ones that will be re-run.
+  const what = pending.names
+    ? [{ id: "detail-confirm-runs", type: "text", text: clip(`${both ? "It approves first, then re-runs " : "It re-runs "}${rerunText(pending)}.`, 4000) }]
+    : [];
+  return [...what, {
     id: "detail-confirm",
     type: "buttons",
-    title: clip(merge ? `Squash-merge #${pr.number} into its base branch?` : `Approve #${pr.number}?`),
+    title: clip(question),
     items: [
       {
         title: verb,
@@ -442,7 +528,7 @@ function confirmBlock(pr, pending) {
       },
       { title: "Cancel", icon: "x", action: { extension: "cancel" } },
     ],
-  };
+  }];
 }
 
 /** The blocks under an expanded PR: its checks, worst first, then what you can do. */
@@ -465,7 +551,7 @@ export function detailBlocks(pr, pending = null) {
     });
   }
   if (pending && keyOf(pending) === keyOf(pr)) {
-    blocks.push(confirmBlock(pr, pending));
+    blocks.push(...confirmBlocks(pr, pending));
     return blocks;
   }
   const buttons = actionsFor(pr).map(([title, icon, name], index) => ({
@@ -614,13 +700,143 @@ export async function carryOut(pending, repos, runGh = gh) {
     for (const run of runs) await runGh(["run", "rerun", String(run), "-R", pr.repo, "--failed"]);
     return `Re-running ${runs.length} failed workflow run${runs.length === 1 ? "" : "s"} on ${name}.`;
   }
+  if (pending.kind === "approve-rerun" || pending.kind === "rerun-all") {
+    const plan = approvalPlan(pr);
+    if (plan.refuse) throw new Error(`${name}: ${plan.refuse}`);
+    if (plan.kind !== pending.kind) {
+      throw new Error(plan.kind === "rerun-all" ? `You already approved ${name}; use Re-run checks.` : plan.kind === "approve" ? `${name} has nothing to re-run now.` : `You haven't approved ${name} at its latest commit.`);
+    }
+    // Fail closed: what goes must be what you were shown. Only Re-run checks on a review run may
+    // go without a confirmation, so only it may have no saved list.
+    const unconfirmed = pending.kind === "rerun-all" && !plan.fallback;
+    if (pending.runs === undefined ? !unconfirmed : pending.runs !== runKey(plan.runs)) {
+      throw new Error(`${name} changed since you chose it, so nothing was approved or re-run. Check it again.`);
+    }
+    if (pending.kind === "approve-rerun") {
+      await runGh(["api", "--method", "POST", `repos/${pr.repo}/pulls/${pr.number}/reviews`, "-f", "event=APPROVE", "-f", `commit_id=${pr.head}`]);
+    }
+    const failed = [];
+    for (const id of plan.runs) {
+      try {
+        await runGh(["run", "rerun", String(id), "-R", pr.repo]);
+      } catch (error) {
+        failed.push(`${id}: ${error.message}`);
+      }
+    }
+    const count = `${plan.runs.length} workflow run${plan.runs.length === 1 ? "" : "s"}`;
+    if (failed.length > 0) {
+      const approved = pending.kind === "approve-rerun";
+      const partial = failed.length === plan.runs.length ? "the re-run did not start" : `${failed.length} of ${count} did not re-run (${plan.runs.length - failed.length} did)`;
+      const went = approved ? `Approved ${name}, but ${partial}. The approval went through; the re-run didn't fully` : `On ${name}, ${partial}`;
+      throw new Error(`${went} (${failed.join("; ")}).`);
+    }
+    if (pending.kind === "rerun-all") return `Re-running ${count} on ${name}.`;
+    return `Approved ${name} and re-running ${count}.`;
+  }
   if (pending.kind !== "approve") throw new Error(`Unknown action ${pending.kind} on ${name}.`);
-  if (!pr.requested) throw new Error(`${name} is not waiting on your review.`);
+  // Approvable: your review is requested, or it is blocked on a review nobody asked you for.
+  if (!pr.requested && approvalPlan(pr).kind !== "approve") throw new Error(`${name} is not waiting on your review and is not blocked: it changed since you chose it.`);
   if (pr.draft) throw new Error(`${name} is a draft; it isn't ready for review.`);
   if (pr.myReview === "APPROVED") throw new Error(`You already approved ${name}.`);
   // Pin the approval to the commit you confirmed, in case someone pushes in the meantime.
   await runGh(["api", "--method", "POST", `repos/${pr.repo}/pulls/${pr.number}/reviews`, "-f", "event=APPROVE", "-f", `commit_id=${pr.head}`]);
   return `Approved ${name}.`;
+}
+
+/** The side of the panel that reacts to taps, kept apart from the HTTP and SSE plumbing so tests can drive it. */
+export function panelActions(state, { publish, refresh, inflight = () => null, carry = carryOut }) {
+  const planFor = (target) => {
+    const pr = target && allPrs(state).find((p) => keyOf(p) === keyOf(target));
+    return pr ? approvalPlan(pr) : null;
+  };
+  /** Re-run checks asks first unless it re-runs a review run; a PR it can't find asks too, and is then refused. */
+  function needsConfirm(name, data) {
+    const plan = planFor(parseTarget(data));
+    return !plan || plan.fallback || plan.kind !== "rerun-all";
+  }
+
+  let pendingTimer = null;
+  function clearPending() {
+    clearTimeout(pendingTimer);
+    pendingTimer = null;
+    state.pending = null;
+  }
+
+  /** Shows `working`, carries the action out, then shows how it went and reads GitHub again. */
+  async function act(target, working) {
+    state.notice = working;
+    await publish();
+    try {
+      state.notice = await carry(target, state.repos);
+    } catch (error) {
+      state.notice = error.message;
+    }
+    // A refresh that started before the action may have read GitHub before it: let it finish,
+    // then read again.
+    if (inflight()) await inflight();
+    return refresh();
+  }
+
+  async function onAction({ name, data }) {
+    if (name === "refresh") return refresh();
+    if (name === "toggle") {
+      const key = keyOf({ repo: data?.repo, number: data?.number });
+      const known = allPrs(state).some((pr) => keyOf(pr) === key);
+      state.open = known && state.open !== key ? key : null;
+      // A confirmation only lives under its own expanded PR.
+      if (state.pending && keyOf(state.pending) !== state.open) clearPending();
+      return publish();
+    }
+    if (name === "rerun" || name === "update" || (name === "rerun-all" && !needsConfirm(name, data))) {
+      const target = parseTarget(data);
+      if (!target) return;
+      const doing = { update: "Updating the branch of", rerun: "Re-running failed checks on" }[name] ?? "Re-running checks on";
+      // Re-run checks goes straight away only on a review run; pin the runs you saw anyway.
+      const plan = name === "rerun-all" ? planFor(target) : null;
+      return act({ kind: name, ...target, ...(plan?.runs && { runs: runKey(plan.runs) }) }, `${doing} ${keyOf(target)}…`);
+    }
+    if (name === "merge" || name === "approve" || name === "approve-rerun" || name === "rerun-all") {
+      const target = parseTarget(data);
+      clearPending();
+      // Only ask about a PR this panel shows; carryOut checks it against GitHub again anyway.
+      const shown = target && allPrs(state).some((pr) => keyOf(pr) === keyOf(target));
+      if (!shown) {
+        state.notice = "That pull request isn't in your lists any more.";
+        return publish();
+      }
+      state.notice = null;
+      // Pin the runs the confirmation names: carryOut re-runs those and no others. A tap the PR
+      // doesn't fit (a stale button, or a forged one) asks nothing.
+      const rerun = name === "approve-rerun" || name === "rerun-all";
+      const plan = rerun ? planFor(target) : null;
+      if (rerun && plan?.kind !== name) {
+        state.notice = "That pull request changed, so nothing was asked. Look at it again.";
+        return publish();
+      }
+      state.pending = { kind: name, ...target, ...(rerun && { runs: runKey(plan.runs), names: plan.names, fallback: plan.fallback }) };
+      // Open the PR, so the confirmation shows under it (a right-click menu tap may not have).
+      state.open = keyOf(target);
+      pendingTimer = setTimeout(() => {
+        clearPending();
+        publish();
+      }, PENDING_MS);
+      return publish();
+    }
+    if (name === "cancel") {
+      clearPending();
+      return publish();
+    }
+    if (name === "confirm") {
+      const pending = state.pending;
+      clearPending();
+      if (!confirms(pending, data)) {
+        state.notice = "That confirmation was out of date, so nothing happened. Tap the action again.";
+        return publish();
+      }
+      return act(pending, `Working on ${keyOf(pending)}…`);
+    }
+  }
+  return { onAction };
 }
 
 function start(port) {
@@ -663,77 +879,7 @@ function start(port) {
     return refreshing;
   }
 
-  let pendingTimer = null;
-  function clearPending() {
-    clearTimeout(pendingTimer);
-    pendingTimer = null;
-    state.pending = null;
-  }
-
-  /** Shows `working`, carries the action out, then shows how it went and reads GitHub again. */
-  async function act(target, working) {
-    state.notice = working;
-    await publish();
-    try {
-      state.notice = await carryOut(target, state.repos);
-    } catch (error) {
-      state.notice = error.message;
-    }
-    // A refresh that started before the action may have read GitHub before it: let it finish,
-    // then read again.
-    if (refreshing) await refreshing;
-    return refresh();
-  }
-
-  async function onAction({ name, data }) {
-    if (name === "refresh") return refresh();
-    if (name === "toggle") {
-      const key = keyOf({ repo: data?.repo, number: data?.number });
-      const known = allPrs(state).some((pr) => keyOf(pr) === key);
-      state.open = known && state.open !== key ? key : null;
-      // A confirmation only lives under its own expanded PR.
-      if (state.pending && keyOf(state.pending) !== state.open) clearPending();
-      return publish();
-    }
-    if (name === "rerun" || name === "update") {
-      const target = parseTarget(data);
-      if (!target) return;
-      const doing = name === "rerun" ? "Re-running failed checks on" : "Updating the branch of";
-      return act({ kind: name, ...target }, `${doing} ${keyOf(target)}…`);
-    }
-    if (name === "merge" || name === "approve") {
-      const target = parseTarget(data);
-      clearPending();
-      // Only ask about a PR this panel shows; carryOut checks it against GitHub again anyway.
-      const shown = target && allPrs(state).some((pr) => keyOf(pr) === keyOf(target));
-      if (!shown) {
-        state.notice = "That pull request isn't in your lists any more.";
-        return publish();
-      }
-      state.notice = null;
-      state.pending = { kind: name, ...target };
-      // Open the PR, so the confirmation shows under it (a right-click menu tap may not have).
-      state.open = keyOf(target);
-      pendingTimer = setTimeout(() => {
-        clearPending();
-        publish();
-      }, PENDING_MS);
-      return publish();
-    }
-    if (name === "cancel") {
-      clearPending();
-      return publish();
-    }
-    if (name === "confirm") {
-      const pending = state.pending;
-      clearPending();
-      if (!confirms(pending, data)) {
-        state.notice = "That confirmation was out of date, so nothing happened. Tap the action again.";
-        return publish();
-      }
-      return act(pending, `Working on ${keyOf(pending)}…`);
-    }
-  }
+  const { onAction } = panelActions(state, { publish, refresh, inflight: () => refreshing });
 
   async function followEvents() {
     const response = await fetch(`${api}/events`, { headers });
