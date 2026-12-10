@@ -259,8 +259,9 @@
   </button>
   <hr>
   <p class="hint" data-only="android">Right click · Back</p>
-  <p class="hint">Option+drag · Pinch</p>
+  <p class="hint" id="pinchHint">Option+drag · Pinch</p>
 </div>
+<script>if (!/Mac/.test(navigator.platform)) document.getElementById("pinchHint").textContent = "Alt+drag · Pinch";</script>
 <textarea id="ime" aria-label="Keyboard input for the device" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
 <script type="module">
 import {
@@ -618,7 +619,8 @@ async function renderWifi({ phones, pairing, qr }) {
       }
     },
   ));
-  if (!phones.length) rows.push(note("No phone found. Turn on Wireless debugging on the phone, on the same Wi-Fi as this computer. Still nothing? On a Mac, turn on Ghostex in System Settings › Privacy & Security › Local Network."));
+  const macHint = /Mac/.test(navigator.platform) ? " Still nothing? Turn on Ghostex in System Settings › Privacy & Security › Local Network." : "";
+  if (!phones.length) rows.push(note(`No phone found. Turn on Wireless debugging on the phone, on the same Wi-Fi as this computer.${macHint}`));
   $("wifiList").replaceChildren(...rows);
 
   // Phones showing a pairing code. Rebuilt only on change: that would close an open dropdown.

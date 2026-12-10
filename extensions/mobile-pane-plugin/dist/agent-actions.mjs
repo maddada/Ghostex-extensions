@@ -269,6 +269,7 @@ export const HELP = {
   key: "{device?, key}: home, back (Android), recents, enter, delete, … ",
   install: "{device?, path}: absolute path to an .apk (Android) or a built .app folder (iOS Simulator).",
   launch: "{device?, app}: package name (Android) or bundle id (iOS).",
-  release: "{device?} → {released: [device ids]}. Call it when you finish testing so other projects can use the device. If the user turned on "Shut down emulators started here" in Devices, an emulator or Simulator that Mobile Pane started, nobody else waits for and nobody used in the pane lately is shut down (never a real phone). tap, swipe, type, key, install and launch lock the device for your project; another project's agent waits (up to `wait` seconds, default 600) until you release or stop acting for 3 minutes.",};
+  release: "{device?} → {released: [device ids]}. Call it when you finish testing so other projects can use the device. If the user turned on \"Shut down emulators started here\" in Devices, an emulator or Simulator that Mobile Pane started, nobody else waits for and nobody used in the pane lately is shut down (never a real phone). tap, swipe, type, key, install and launch lock the device for your project; another project's agent waits (up to `wait` seconds, default 600) until you release or stop acting for 3 minutes.",
+};
 
 export const ACTIONS = { devices, screenshot, tap, swipe, type, key, install, launch, ui, release };

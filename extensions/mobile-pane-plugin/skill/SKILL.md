@@ -7,7 +7,7 @@ description: See and drive the Android device/emulator or iOS Simulator shown in
 
 Mobile Pane is a Ghostex extension. Run its agent CLI from your shell:
 
-    node ~/.local/share/ghostex/extensions/installed/mobile-pane-plugin/dist/agent-cli.mjs <action> '<json>'
+    node "${GHOSTEX_HOME:-$HOME/.local/share/ghostex}/extensions/installed/mobile-pane-plugin/dist/agent-cli.mjs" <action> '<json>'
 
 It prints a JSON answer. On an error it prints `{"error": "..."}` and exits with status 1.
 It works even when the Mobile Pane view is closed, as long as a device or simulator is running.
