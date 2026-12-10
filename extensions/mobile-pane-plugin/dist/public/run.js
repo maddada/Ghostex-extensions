@@ -525,7 +525,8 @@ export function initRun({ getTarget }) {
     if (pollInFlight) return;
     pollInFlight = true;
     try {
-      let state = await getJson(`/run/state?since=${since}`);
+      const at = encodeURIComponent(project?.path ?? "");
+      let state = await getJson(`/run/state?path=${at}&since=${since}`);
       const id = state.job?.id ?? null;
       if (id !== lastJobId) {
         lastJobId = id;
@@ -533,7 +534,7 @@ export function initRun({ getTarget }) {
           // A new job: show its log from the start, not just what arrived after this poll.
           clearLogView();
           since = 0;
-          state = await getJson("/run/state?since=0");
+          state = await getJson(`/run/state?path=${at}&since=0`);
         }
       }
       appendLines(state.lines);
@@ -680,7 +681,7 @@ export function initRun({ getTarget }) {
     clearError();
     stopButton.disabled = true;
     try {
-      await postJson("/run/stop", {});
+      await postJson("/run/stop", { path: job?.path ?? project?.path });
       startPolling();
     } catch (cause) {
       showError(errorText(cause));
@@ -692,7 +693,7 @@ export function initRun({ getTarget }) {
   async function reloadRun(full) {
     clearError();
     try {
-      await postJson("/run/reload", { full });
+      await postJson("/run/reload", { path: job?.path ?? project?.path, full });
       startPolling();
     } catch (cause) {
       showError(errorText(cause));

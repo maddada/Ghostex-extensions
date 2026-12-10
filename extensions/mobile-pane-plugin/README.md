@@ -22,12 +22,11 @@ emulators started from **Devices** stream raw frames over the emulator's gRPC (s
 | Back (Android) | Right click, or ◁ |
 | Home / Recents / Rotate | ○ / ▢ / ⟳ (iOS Home is a swipe up from the bottom edge, so it also leaves the App Switcher; Rotate on a phone with auto-rotate on locks the next orientation and turns auto-rotate off) |
 | Device frame | **Frame** toggles our bezel. Streams never include an emulator skin or Simulator.app bezel (emulators run without a window and only the screen is captured), so every device gets the same style of frame: iPhone, iPad or Android. |
-| Measure latency | **Bench**: opens a test page on the device (Chrome on Android via `adb reverse`, Safari on iOS) and taps it 20 times; the status line shows input → screen p50/p95. On a fresh emulator, dismiss Chrome's first-run screens once. |
-| Connect a phone over Wi-Fi | **Devices** › Android phones over Wi-Fi, with Wireless debugging on in the phone's Developer options and both on the same Wi-Fi. **Pair with QR** shows the QR to scan from *Pair device with QR code*; **Pair with code** takes the 6-digit code of a phone showing *Pair device with pairing code* (or its IP address & port typed by hand). Paired phones get **Connect**; one connected from here reconnects by itself when it drops while it is still on the network. If pairing or connecting says *No route to host*, turn on System Settings › Privacy & Security › Local Network for Ghostex and for Android Studio: adb runs with the permission of whichever app started it. |
+| Measure latency | **Bench** (in ⋯): opens a test page on the device (Chrome on Android, Safari on iOS) and taps it 20 times; the status line shows input → screen p50/p95. The page comes from a separate one-page listener that the phone reaches through `adb reverse`; both are removed when the bench ends (or after two minutes). On a fresh emulator, dismiss Chrome's first-run screens once. |
+| Connect a phone over Wi-Fi | **Devices** › Android phones over Wi-Fi, with Wireless debugging on in the phone's Developer options and both on the same Wi-Fi. **Pair with QR** shows the QR to scan from *Pair device with QR code*; **Pair with code** takes the 6-digit code of a phone showing *Pair device with pairing code* (or its IP address & port typed by hand). Paired phones get **Connect**; one connected from here reconnects by itself when it drops while it is still on the network. If pairing or connecting says *No route to host* on a Mac, turn on System Settings › Privacy & Security › Local Network for Ghostex and for Android Studio: adb runs with the permission of whichever app started it. |
 | Start / stop an emulator or simulator | **Devices** in the toolbar. Emulators run without a window (`-no-window`) and keep running after the view closes; stop them from the same list. Their output goes to `$GHOSTEX_EXTENSION_DATA_DIR/emulator-<avd>.log`. |
-| Run a project | **Run** in the toolbar › pick project folder › flavor or `.vscode/launch.json` preset › **Run**. Hot reload / restart for Flutter debug, **Stop**, automatic Java / fvm resolution, and installing missing pinned Flutter SDKs. |
-
-A capability probe (WebCodecs, Worker, WebSocket, adb/emulator/simctl) is at `/probe.html`.
+| Shut down emulators when a project is done | Off by default; a switch in **Devices**. When on, an emulator or Simulator that **Devices** started here is shut down after an agent's `release`, when a Run ends, or when its device lock goes stale (3 minutes without an agent action), unless another project waits for it or someone used it in the pane in the last 3 minutes (a pane showing it counts as use). Devices you started yourself and real phones are never shut down. |
+| Run a project | **Run** in the toolbar › pick project folder › flavor or `.vscode/launch.json` preset › **Run**. Hot reload / restart for Flutter debug, **Stop**, automatic Java / fvm resolution, and installing missing pinned Flutter SDKs. Each project has its own Run: running one project never stops another project's. |
 
 ## For coding agents
 
@@ -40,17 +39,19 @@ process, so the view does not need to be open:
     … tap '{"device":"emulator-5554","x":0.36,"y":0.26}'
 
 Screenshots go to `~/.local/share/ghostex/extensions/data/mobile-pane-plugin/screenshots/`.
+`launch` asks Ghostex to show the pane beside the agent's chat with `ghostex extensions open`, so
+the user gets Ghostex's usual Open prompt unless they let agents open pages without asking.
 `ghostex extensions message` is not used: Ghostex only delivers it to sidebar extensions.
 
 ## Files
 
-- `src/server.mjs`: HTTP + WebSocket server (`/devices`, `/video`, `/stats`, probe endpoints).
+- `src/server.mjs`: HTTP + WebSocket server (`/devices`, `/video`, `/run/*`, `/stats`, the Bench listener).
 - `src/android.mjs`: adb discovery and the scrcpy-server v5.0.1 session.
   `node src/android.mjs [serial]` is a smoke check against a running device.
 - `src/wifi.mjs`: wireless debugging: mDNS discovery (macOS `dns-sd` plus `adb mdns`), QR and code pairing, connect and reconnect.
 - `src/public/qr.js`: minimal QR encoder for the pairing QR. `node scripts/check-qr.mjs` decodes its output with macOS CoreImage.
 - `src/ws.mjs`: minimal WebSocket server.
-- `src/public/index.html`, `src/public/viewer-worker.js`: the viewer.
+- `src/public/index.html`, `src/public/viewer-worker.js`: the viewer; `src/public/touchtest.html`: the Bench page.
 - `src/agent-actions.mjs`, `src/agent-cli.mjs`: the agent actions and their CLI; `skill/SKILL.md`: the agent skill.
 - `src/emulator-grpc.mjs`: emulator gRPC video (discovery file, minimal protobuf over `node:http2`).
 - `src/ios.mjs`: simctl list/boot/shutdown, the serve-sim helper, avcC → Annex-B relay.
@@ -88,24 +89,57 @@ can't be reached.
 
 ## Requirements
 
-- `node` on gxserver's PATH.
-- Android SDK platform-tools (`adb`) under `ANDROID_HOME`, `ANDROID_SDK_ROOT` or
-  `~/Library/Android/sdk`; the `emulator` package and at least one AVD for the
-  Devices panel.
+- Node.js 22 or newer on gxserver's PATH (or in nvm, Herd, fnm, Volta or Homebrew).
+- Android SDK platform-tools (`adb`) under `ANDROID_HOME`, `ANDROID_SDK_ROOT`, or Android
+  Studio's default folder (`~/Library/Android/sdk` on macOS, `~/Android/Sdk` on Linux); the
+  `emulator` package and at least one AVD for the Devices panel.
+- Run panel: a JDK 17+ for Gradle (`JAVA_HOME`, Android Studio's bundled JBR, Homebrew's or
+  `/Library/Java` JDKs on macOS, `/usr/lib/jvm` on Linux), and Flutter or fvm for Flutter projects.
 - iOS: an Apple Silicon Mac with Xcode (tested with Xcode 27.2, iOS 27.2 runtime).
+
+### What works where
+
+| | macOS | Linux | Windows |
+|---|---|---|---|
+| Android phones over USB, Android emulators (view, touch, keys, clipboard, rotate) | yes | yes (tested on Arch with an API 35 emulator) | not supported (`start.sh`, POSIX paths) |
+| Emulator fast path over gRPC | yes | yes (discovery file in `$XDG_RUNTIME_DIR/avd/running`) | no |
+| AVDs that avdmanager created under `$XDG_CONFIG_HOME/.android/avd` | n/a | yes (passed to the emulator as `ANDROID_AVD_HOME`) | no |
+| Wi-Fi pairing: QR, code, connect | yes (Bonjour `dns-sd` plus `adb mdns`) | yes through `adb mdns` only; type the IP address and port when the phone isn't found | no |
+| iOS Simulators | yes | no (needs Xcode) | no |
+| Run panel (Gradle, Flutter) | yes | yes | no |
 
 ## Permissions and what runs
 
-No Ghostex bridge permissions. The command server is an unsandboxed Node process started
-through `dist/start.sh` (which finds Node on PATH, or in nvm, Herd, fnm, Volta or Homebrew).
-It listens on 127.0.0.1 only; WebSocket and POST requests must come from the extension's own
-page (other origins get 403). It runs:
+- `exec`: the extension's server is an unsandboxed Node process (started through
+  `dist/start.sh`) that runs the developer tools listed below.
+- `network`: it listens on 127.0.0.1, talks to Android phones on your local network for
+  Wi-Fi pairing (`adb pair` / `adb connect`), and `fvm install` downloads a Flutter SDK when you
+  ask the Run panel to install a pinned version.
 
-- `adb` (devices, `push` of scrcpy-server to `/data/local/tmp`, `forward`, `reverse` for Bench,
-  `install`, `shell input`, `uiautomator dump`, `screencap`) and `emulator` (start, `emu kill`,
-  `emu rotate`). Emulators started here enable gRPC with token auth on 127.0.0.1.
+The server listens on 127.0.0.1 only. It answers only requests whose Host is `127.0.0.1:<port>`
+or `localhost:<port>`; WebSocket and POST requests must come from the extension's own page
+(other origins get 403) and carry a random key the server writes into that page at each launch.
+It runs:
+
+- `adb` (devices, `push` of scrcpy-server to `/data/local/tmp`, `forward`, `reverse` for Bench
+  only while it runs, `install`, `shell input`, `uiautomator dump`, `screencap`, `pair`,
+  `connect`, `mdns services`, and `kill-server` when you press **Restart adb**) and `emulator`
+  (list, start, `emu kill`, `emu rotate`). Emulators started here enable gRPC with token auth on 127.0.0.1.
 - `xcrun simctl` (list, boot, shutdown, screenshot, pbcopy, openurl, install, launch) and the
-  bundled serve-sim helper, which listens on 127.0.0.1:3100+.
+  bundled serve-sim helper, which listens on 127.0.0.1:3100+. The helper is detached: it keeps
+  running after the view and Ghostex close, so the next view connects at once. Stopping the
+  Simulator from **Devices** stops its helper; a Simulator shut down elsewhere leaves its helper
+  running until you log out (or `pkill -f serve-sim`).
+- `dns-sd` (macOS only) to find phones with Wireless debugging on.
+- `git rev-parse --git-common-dir` in a project folder, to tell which project holds a device lock.
+- Run panel: the project's `gradlew` (with an init script that lists installable variants, then
+  `install<Variant>`), `flutter run --machine`, `fvm install <version>` (downloads that Flutter
+  SDK into fvm's cache), then `adb shell am force-stop` / `monkey` / `logcat` for the app.
+  These get Ghostex's environment without its `GHOSTEX_*` variables, so a project's build
+  scripts never see the extension's Ghostex token.
+
+It writes screenshots, bench results, viewer stats, device locks, recent Run projects and
+emulator logs to `GHOSTEX_EXTENSION_DATA_DIR`.
 
 Bundled third-party code (in `dist/vendor/`):
 

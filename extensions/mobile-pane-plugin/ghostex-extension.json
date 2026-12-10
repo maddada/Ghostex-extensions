@@ -21,7 +21,10 @@
       "timeoutSeconds": 30
     }
   },
-  "permissions": [],
+  "permissions": [
+    "exec",
+    "network"
+  ],
   "skill": {
     "name": "mobile-pane",
     "path": "skill"

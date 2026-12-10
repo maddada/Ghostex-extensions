@@ -16,7 +16,7 @@ const HINT =
   " macOS blocks this app from the local network: turn on System Settings › Privacy & Security › Local Network for Ghostex" +
   " (and for Android Studio, which may have started the adb server), then try again." +
   " If Local Network is already on, restart adb: a server started before the permission was granted stays blocked.";
-const withHint = (e) => new Error(/No route to host|EHOSTUNREACH|Host is down|EHOSTDOWN/i.test(e.message) ? `${e.message.replace(/\.?$/, ".")}${HINT}` : e.message);
+const withHint = (e) => new Error(process.platform === "darwin" && /No route to host|EHOSTUNREACH|Host is down|EHOSTDOWN/i.test(e.message) ? `${e.message.replace(/\.?$/, ".")}${HINT}` : e.message);
 
 // ---- discovery -----------------------------------------------------------------
 // One long-running `dns-sd -B` per service type, started on first use. Each added service is resolved

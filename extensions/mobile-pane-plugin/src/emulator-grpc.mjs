@@ -4,11 +4,18 @@
 // Needs an emulator started with `-grpc <port> -grpc-use-token` (startAvd does that).
 import http2 from "node:http2";
 import { readdir, readFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 import { androidSdk, run } from "./android.mjs";
 
-const DISCOVERY_DIR = join(homedir(), "Library/Caches/TemporaryItems/avd/running");
+// Where a running emulator writes its discovery file (pid_<n>.ini): macOS's per-user temp cache, on Linux
+// $XDG_RUNTIME_DIR (or /tmp/android-<user> without it).
+const DISCOVERY_DIR =
+  process.platform === "darwin"
+    ? join(homedir(), "Library/Caches/TemporaryItems/avd/running")
+    : process.env.XDG_RUNTIME_DIR
+      ? join(process.env.XDG_RUNTIME_DIR, "avd/running")
+      : join("/tmp", `android-${userInfo().username}`, "avd/running");
 const SERVICE = "/android.emulation.control.EmulatorController";
 
 /** { port, token } from the emulator's discovery file, or null when gRPC is off. */

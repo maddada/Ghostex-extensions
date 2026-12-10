@@ -7,7 +7,7 @@ import { constants as fsConstants } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { androidSdk } from "./android.mjs";
+import { androidSdk, defaultDataDir } from "./android.mjs";
 
 const MODES = ["debug", "profile", "release"];
 const FVM_HOME = join(homedir(), "fvm");
@@ -124,6 +124,14 @@ async function flutterSdkFor(pinned) {
   if (await isFile(fallback)) return { pinned: null, installed: true, bin: fallback };
   const onPath = await findOnPath("flutter");
   return { pinned: null, installed: Boolean(onPath), bin: onPath };
+}
+
+/**
+ * The environment for project tools (Gradle, Flutter, fvm) without Ghostex's own variables: those hold
+ * the extension's gxserver token (GHOSTEX_API_TOKEN), which a project's build scripts must never see.
+ */
+export function withoutGhostexEnv(env) {
+  return Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith("GHOSTEX_")));
 }
 
 /** First executable `name` in PATH, then in `extra` dirs (the server gets Ghostex's PATH, not the shell's). */
@@ -338,7 +346,7 @@ async function variantFingerprint(root) {
 /** JAVA_HOME, ANDROID_HOME, the Flutter binary and an explicit PATH for every spawned command. */
 export async function toolchain(project) {
   const javaHome = await findJavaHome();
-  if (!javaHome) throw new Error("No Java found for Gradle. Install a JDK (brew install openjdk@17) or set JAVA_HOME.");
+  if (!javaHome) throw new Error("No Java found for Gradle. Install a JDK 17 or newer (macOS: brew install openjdk@17; Linux: your distribution's openjdk-17 package) or set JAVA_HOME.");
   const { sdk } = await androidSdk();
   if (!sdk) throw new Error("No Android SDK found. Install the Android SDK or set ANDROID_HOME.");
 
@@ -359,26 +367,34 @@ export async function toolchain(project) {
     "/usr/local/bin",
     ...(process.env.PATH ?? "").split(":").filter(Boolean),
   ])].join(":");
-  const env = { ...process.env, ANDROID_HOME: sdk, JAVA_HOME: javaHome, PATH };
+  const env = { ...withoutGhostexEnv(process.env), ANDROID_HOME: sdk, JAVA_HOME: javaHome, PATH };
   return { env, flutter, notes };
 }
 
 async function findJavaHome() {
   const candidates = [];
   if (process.env.JAVA_HOME) candidates.push(expandHome(process.env.JAVA_HOME));
-  candidates.push(
-    "/Applications/Android Studio.app/Contents/jbr/Contents/Home",
-    join(homedir(), "Applications/Android Studio.app/Contents/jbr/Contents/Home"),
-  );
-  const javaHome = await exec("/usr/libexec/java_home", [], { timeout: 5000 });
-  if (javaHome.ok && javaHome.stdout.trim()) candidates.push(javaHome.stdout.trim());
-  candidates.push(
-    "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home",
-    "/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home",
-    "/opt/homebrew/opt/openjdk/libexec/openjdk.jdk/Contents/Home",
-  );
-  for (const dir of await readdir("/Library/Java/JavaVirtualMachines").catch(() => [])) {
-    candidates.push(join("/Library/Java/JavaVirtualMachines", dir, "Contents", "Home"));
+  if (process.platform === "darwin") {
+    candidates.push(
+      "/Applications/Android Studio.app/Contents/jbr/Contents/Home",
+      join(homedir(), "Applications/Android Studio.app/Contents/jbr/Contents/Home"),
+    );
+    const javaHome = await exec("/usr/libexec/java_home", [], { timeout: 5000 });
+    if (javaHome.ok && javaHome.stdout.trim()) candidates.push(javaHome.stdout.trim());
+    candidates.push(
+      "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home",
+      "/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home",
+      "/opt/homebrew/opt/openjdk/libexec/openjdk.jdk/Contents/Home",
+    );
+    for (const dir of await readdir("/Library/Java/JavaVirtualMachines").catch(() => [])) {
+      candidates.push(join("/Library/Java/JavaVirtualMachines", dir, "Contents", "Home"));
+    }
+  } else {
+    // Linux: Android Studio's bundled JBR (tarball or JetBrains Toolbox installs), then the system JDKs.
+    candidates.push(join(homedir(), "android-studio/jbr"), "/opt/android-studio/jbr", "/usr/local/android-studio/jbr");
+    const version = (name) => Number(name.match(/\d+/)?.[0] ?? 0);
+    const jvms = (await readdir("/usr/lib/jvm").catch(() => [])).sort((a, b) => version(b) - version(a)); // newest first
+    for (const dir of ["default", "default-runtime", ...jvms]) candidates.push(join("/usr/lib/jvm", dir));
   }
   for (const dir of candidates) if (await isFile(join(dir, "bin", "java"))) return dir;
   return null;
@@ -493,7 +509,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.error("usage: node src/project.mjs <project path> | --self-check");
     process.exitCode = 1;
   } else {
-    const dataDir = process.env.GHOSTEX_EXTENSION_DATA_DIR || join(homedir(), ".local/share/ghostex/extensions/data/mobile-pane-plugin");
+    const dataDir = defaultDataDir();
     const project = await detectProject(arg);
     const variants = await listVariants(project, dataDir);
     const tools = await toolchain(project);

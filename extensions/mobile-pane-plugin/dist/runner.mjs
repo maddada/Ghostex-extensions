@@ -1,4 +1,4 @@
-// Run: one build/run job at a time for a Flutter or Gradle project, its output ring buffer, Stop,
+// Run: one build/run job at a time per project (Flutter or Gradle), its output ring buffer, Stop,
 // Flutter hot reload/restart, and Flutter SDK installs. Project shapes and toolchain come from
 // project.mjs; this file only spawns processes and translates their output into job state.
 import { spawn } from "node:child_process";
@@ -8,7 +8,7 @@ import { createInterface } from "node:readline";
 import { androidSdk, listDevices, run } from "./android.mjs";
 import { acquire, release as freeLock, projectOf } from "./device-lock.mjs";
 import { shutdownIfOn } from "./idle-shutdown.mjs";
-import { detectProject, findOnPath, listVariants, rememberProject, toolchain } from "./project.mjs";
+import { detectProject, findOnPath, listVariants, rememberProject, toolchain, withoutGhostexEnv } from "./project.mjs";
 
 const MAX_LINES = 5000;
 const TERMINAL = new Set(["stopped", "failed"]);
@@ -16,14 +16,18 @@ const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
 const KILL_AFTER = 5000; // SIGKILL a stopped process group that ignored SIGTERM
 const STOP_WAIT = 12000; // long enough for the two kill stages above
 
-let current = null; // the last job, kept after it ends so the view can show how it ended
-let lines = [];
+// One server serves every project's pane, so jobs are kept per project folder: a Run in one project
+// never replaces or stops another project's. Each entry is the project's last job, kept after it ends
+// so the view can show how it ended, with its own log.
+const jobs = new Map(); // project path → job
 let lastSeq = 0;
 let nextJobId = 1;
 let queue = Promise.resolve();
 
-// Jobs run in their own process groups, so they would outlive the server: end the current one with it.
-process.on("exit", () => current && killGroup(current, "SIGTERM"));
+// Jobs run in their own process groups, so they would outlive the server: end them with it.
+process.on("exit", () => {
+  for (const job of jobs.values()) killGroup(job, "SIGTERM");
+});
 for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.once(sig, () => process.exit(0));
 
 /** start/stop/reload/build requests arrive from an HTTP server that handles them concurrently. */
@@ -40,9 +44,8 @@ function delay(ms) {
 }
 
 function log(job, stream, text) {
-  if (job !== current) return; // a replaced job's late output must not land in the new job's log
-  lines.push({ seq: ++lastSeq, stream, text: stripAnsi(text) });
-  if (lines.length > MAX_LINES) lines.splice(0, lines.length - MAX_LINES);
+  job.lines.push({ seq: ++lastSeq, stream, text: stripAnsi(text) });
+  if (job.lines.length > MAX_LINES) job.lines.splice(0, job.lines.length - MAX_LINES);
 }
 
 function setPhase(job, phase, message) {
@@ -66,8 +69,8 @@ function jobView(job) {
   };
 }
 
-function createJob(fields) {
-  lines = []; // a new job starts a new log; sequence numbers keep counting so old `since` values still work
+/** A new job replaces the project's previous one (and its log); sequence numbers keep counting so old `since` values still work. */
+function createJob(key, fields) {
   const job = {
     id: nextJobId++,
     kind: fields.kind,
@@ -88,9 +91,10 @@ function createJob(fields) {
     lock: null,
     done: null,
     resolveDone: null,
+    lines: [],
   };
   job.done = new Promise((resolve) => (job.resolveDone = resolve));
-  current = job;
+  jobs.set(key, job);
   return job;
 }
 
@@ -427,7 +431,7 @@ function sendRequest(job, method, params) {
 async function runInstall(job, fvm, version) {
   log(job, "info", `Installing Flutter ${version} with fvm.`);
   const env = {
-    ...process.env,
+    ...withoutGhostexEnv(process.env),
     PATH: [dirname(fvm), ...(process.env.PATH ?? "").split(":").filter(Boolean)].join(":"),
   };
   const result = await spawnStep(job, fvm, ["install", version], { cwd: homedir(), env, label: "fvm" });
@@ -497,9 +501,9 @@ async function startRunLocked(body, dataDir) {
     throw new Error(pinned ? `Flutter ${pinned} is not installed. Install it from the Run panel first.` : "No Flutter SDK found. Install Flutter or run fvm install stable.");
   }
 
-  await stopRunLocked();
+  await stopRunLocked(project.path);
 
-  const job = createJob({
+  const job = createJob(project.path, {
     kind: project.type,
     path: project.path,
     serial,
@@ -524,8 +528,8 @@ async function startRunLocked(body, dataDir) {
   return { ok: true, job: jobView(job) };
 }
 
-async function stopRunLocked() {
-  const job = current;
+async function stopRunLocked(key) {
+  const job = jobs.get(key);
   if (!job || TERMINAL.has(job.phase)) return;
   if (!job.stopping) {
     job.stopping = true;
@@ -548,8 +552,8 @@ async function stopRunLocked() {
   await Promise.race([job.done, delay(STOP_WAIT)]);
 }
 
-async function reloadRunLocked(full) {
-  const job = current;
+async function reloadRunLocked(key, full) {
+  const job = jobs.get(key);
   if (!job || job.kind !== "flutter" || job.mode !== "debug" || job.phase !== "running") {
     throw new Error("Hot reload is only available while a Flutter app runs in debug mode");
   }
@@ -564,14 +568,14 @@ async function reloadRunLocked(full) {
   log(job, "info", full ? "Hot restart requested." : "Hot reload requested.");
 }
 
-async function installFlutterLocked(version) {
+async function installFlutterLocked(key, version) {
   const wanted = typeof version === "string" ? version.trim() : "";
   if (!/^[A-Za-z0-9][\w.@+-]*$/.test(wanted)) throw new Error("Missing or invalid Flutter version");
   const fvm = await findOnPath("fvm", ["/opt/homebrew/bin", "/usr/local/bin", join(homedir(), "fvm", "bin")]);
   if (!fvm) throw new Error("fvm not found. Install fvm (brew install fvm) to install Flutter versions.");
 
-  await stopRunLocked();
-  const job = createJob({
+  await stopRunLocked(key);
+  const job = createJob(key, {
     kind: "install",
     path: null,
     serial: null,
@@ -589,26 +593,28 @@ export function startRun(body, dataDir) {
   return serialize(() => startRunLocked(body, dataDir));
 }
 
-/** The device a Run job is still using, if any (the idle sweep leaves it alone). */
-export const runningSerial = () => (current && !TERMINAL.has(current.phase) ? current.serial : null);
+/** Is a Run job (of any project) still using this device? The idle sweep leaves it alone. */
+export const deviceInRun = (serial) => [...jobs.values()].some((job) => job.serial === serial && !TERMINAL.has(job.phase));
 
-export function stopRun() {
-  return serialize(stopRunLocked);
+/** `key` is the project folder the view shows (the job's `path`). */
+export function stopRun(key) {
+  return serialize(() => stopRunLocked(key));
 }
 
-export function reloadRun(full) {
-  return serialize(() => reloadRunLocked(full));
+export function reloadRun(key, full) {
+  return serialize(() => reloadRunLocked(key, full));
 }
 
-export function installFlutter(version) {
-  return serialize(() => installFlutterLocked(version));
+export function installFlutter(key, version) {
+  return serialize(() => installFlutterLocked(key, version));
 }
 
-export function runState(since = 0) {
+export function runState(key, since = 0) {
   const after = Number(since) || 0;
+  const job = key ? jobs.get(key) : null;
   return {
-    job: jobView(current),
-    lines: lines.filter((line) => line.seq > after),
+    job: jobView(job),
+    lines: job ? job.lines.filter((line) => line.seq > after) : [],
     next: lastSeq,
   };
 }

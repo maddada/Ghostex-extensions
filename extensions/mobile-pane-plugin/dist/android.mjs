@@ -13,9 +13,19 @@ const LOCAL_JAR = join(dirname(fileURLToPath(import.meta.url)), "vendor", `scrcp
 const DEVICE_JAR = `/data/local/tmp/mobile-pane-scrcpy-${SCRCPY_VERSION}.jar`;
 export const CONTROL_RESET_VIDEO = Buffer.from([17]); // ControlMessage.TYPE_RESET_VIDEO: asks for a new keyframe
 
-export function run(cmd, args, timeout = 15000) {
+/**
+ * Where Ghostex keeps this extension's data (GHOSTEX_EXTENSION_DATA_DIR, set for the server); the agent CLI
+ * runs in an agent's shell without it, so both fall back to the same folder under Ghostex's home.
+ */
+export function defaultDataDir() {
+  if (process.env.GHOSTEX_EXTENSION_DATA_DIR) return process.env.GHOSTEX_EXTENSION_DATA_DIR;
+  const home = process.env.GHOSTEX_HOME || join(homedir(), ".local/share/ghostex");
+  return join(home, "extensions/data/mobile-pane-plugin");
+}
+
+export function run(cmd, args, timeout = 15000, env = undefined) {
   return new Promise((resolve) => {
-    execFile(cmd, args, { timeout, maxBuffer: 16 << 20 }, (error, stdout, stderr) =>
+    execFile(cmd, args, { timeout, maxBuffer: 16 << 20, env }, (error, stdout, stderr) =>
       resolve({ ok: !error, stdout: String(stdout).trim(), stderr: String(stderr).trim() }),
     );
   });
@@ -33,15 +43,29 @@ async function exists(p) {
 let sdkCache;
 export async function androidSdk() {
   if (sdkCache) return sdkCache;
-  const roots = [process.env.ANDROID_HOME, process.env.ANDROID_SDK_ROOT, join(homedir(), "Library/Android/sdk")].filter(Boolean);
+  // Android Studio's default SDK folder: ~/Library/Android/sdk on macOS, ~/Android/Sdk on Linux.
+  const roots = [process.env.ANDROID_HOME, process.env.ANDROID_SDK_ROOT, join(homedir(), "Library/Android/sdk"), join(homedir(), "Android/Sdk")].filter(Boolean);
   for (const sdk of roots) {
     if (await exists(sdk)) {
       const adb = join(sdk, "platform-tools/adb");
       const emulator = join(sdk, "emulator/emulator");
-      return (sdkCache = { sdk, adb: (await exists(adb)) ? adb : null, emulator: (await exists(emulator)) ? emulator : null });
+      return (sdkCache = { sdk, adb: (await exists(adb)) ? adb : null, emulator: (await exists(emulator)) ? emulator : null, emulatorEnv: await emulatorEnv() });
     }
   }
-  return { sdk: null, adb: null, emulator: null };
+  return { sdk: null, adb: null, emulator: null, emulatorEnv: undefined };
+}
+
+/**
+ * The emulator looks for AVDs in ANDROID_AVD_HOME, ANDROID_USER_HOME/avd, ANDROID_EMULATOR_HOME/avd or ~/.android/avd,
+ * but recent avdmanager / Android Studio builds on Linux create them under $XDG_CONFIG_HOME/.android/avd when
+ * XDG_CONFIG_HOME is set, where `emulator -list-avds` does not look. Point it there when that is the only folder with AVDs.
+ */
+async function emulatorEnv() {
+  const env = process.env;
+  if (env.ANDROID_AVD_HOME || env.ANDROID_USER_HOME || env.ANDROID_EMULATOR_HOME) return undefined;
+  if (await exists(join(homedir(), ".android/avd"))) return undefined;
+  const xdg = join(env.XDG_CONFIG_HOME || join(homedir(), ".config"), ".android/avd");
+  return (await exists(xdg)) ? { ...env, ANDROID_AVD_HOME: xdg } : undefined;
 }
 
 /** `adb devices -l` → [{ serial, state, model }] */
@@ -96,9 +120,9 @@ const booted = new Set(); // serials whose sys.boot_completed was 1
 
 /** [{ name, state: "stopped" | "booting" | "running", serial?, bootSeconds?, error? }] */
 export async function listAvds() {
-  const { adb, emulator } = await androidSdk();
+  const { adb, emulator, emulatorEnv } = await androidSdk();
   if (!emulator) return [];
-  const names = (await run(emulator, ["-list-avds"])).stdout.split("\n").map((s) => s.trim()).filter(Boolean);
+  const names = (await run(emulator, ["-list-avds"], 15000, emulatorEnv)).stdout.split("\n").map((s) => s.trim()).filter(Boolean);
   const emulators = (await listDevices()).filter((d) => d.serial.startsWith("emulator-"));
   const running = new Map(); // avd name → device
   await Promise.all(
@@ -125,7 +149,7 @@ export async function listAvds() {
 
 /** Starts an AVD headless (Quick Boot snapshot when present). The emulator outlives this server. */
 export async function startAvd(name, logDir) {
-  const { emulator } = await androidSdk();
+  const { emulator, emulatorEnv } = await androidSdk();
   const avds = await listAvds();
   const avd = avds.find((a) => a.name === name); // only names the SDK listed: never pass user text as flags
   if (!avd) throw new Error(`unknown AVD ${name}`);
@@ -141,6 +165,7 @@ export async function startAvd(name, logDir) {
   const child = spawn(emulator, ["-avd", name, "-port", String(port), "-no-window", "-no-audio", "-no-boot-anim", "-gpu", "host", "-grpc", String(grpcPort), "-grpc-use-token"], {
     detached: true,
     stdio: ["ignore", log.fd, log.fd],
+    env: emulatorEnv,
   });
   const entry = { serial, startedAt: Date.now(), error: null };
   booting.set(name, entry);

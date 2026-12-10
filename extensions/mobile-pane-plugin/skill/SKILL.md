@@ -36,11 +36,11 @@ It works even when the Mobile Pane view is closed, as long as a device or simula
 
 `tap`, `swipe`, `type`, `key`, `install` and `launch` lock the device for your project (the git repository you run in). Agents of the same project share the lock. If another project holds it, your call **waits** (up to 10 minutes, or `"wait": <seconds>` in the JSON) and then runs; if the wait runs out you get `{"error": "device <id> is busy: in use by project <name> since <time>"}`: tell the user, do not retry in a loop. `devices`, `screenshot` and `ui` never wait. The lock frees itself after 3 minutes without an action from its owner.
 
-**When you finish testing, run `release`** so other projects can continue straight away. It may shut an emulator or Simulator down when nobody else is waiting for it (never a real phone); start it again from **Devices** or ask the user.
+**When you finish testing, run `release`** so other projects can continue straight away. If the user turned on "Shut down emulators started here" in **Devices**, it may shut down an emulator or Simulator that Mobile Pane started, when nobody else is waiting for it and nobody used it in the pane in the last few minutes (never a real phone); start it again from **Devices** or ask the user.
 
 ## Show the phone to the user
 
-`install` and `launch` open the Mobile Pane view beside your chat by themselves, so run apps through them rather than `adb install` or `flutter run` directly: the pane opens and the device lock applies. To show the phone without installing, run `ghostex extensions open mobile-pane-plugin --background` (Ghostex 12.3 or newer).
+`launch` asks Ghostex to open the Mobile Pane view beside your chat (the user sees an Open prompt unless they let agents open pages without asking), so run apps through `install` and `launch` rather than `adb install` or `flutter run` directly: the pane opens and the device lock applies. To show the phone without launching, run `ghostex extensions open mobile-pane-plugin` (Ghostex 12.3 or newer).
 
 ## Typical loop
 

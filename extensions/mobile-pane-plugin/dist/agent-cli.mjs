@@ -2,11 +2,10 @@
 // Agent CLI: node agent-cli.mjs <action> ['<json>']  → prints one JSON answer, exit 1 on error.
 // Runs the actions in the caller's process, so it works whether or not the Mobile Pane view is open.
 // (`ghostex extensions message` only reaches sidebar extensions; Mobile Pane is a view.)
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { ACTIONS, HELP } from "./agent-actions.mjs";
+import { defaultDataDir } from "./android.mjs";
 
-const DATA_DIR = process.env.GHOSTEX_EXTENSION_DATA_DIR || join(homedir(), ".local/share/ghostex/extensions/data/mobile-pane-plugin");
+const DATA_DIR = defaultDataDir();
 const [name = "help", raw = "{}"] = process.argv.slice(2);
 try {
   if (name === "help" || !ACTIONS[name]) {

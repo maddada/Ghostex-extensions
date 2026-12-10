@@ -33,7 +33,10 @@ self.onmessage = ({ data }) => {
   }
 };
 
-function start({ url, canvas: c }) {
+let pageKey = "";
+
+function start({ url, key, canvas: c }) {
+  pageKey = key ?? "";
   canvas = c;
   ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
   ws = new WebSocket(url);
@@ -211,7 +214,7 @@ function onFrame(frame) {
 }
 
 // ---- latency benchmark: input sent → pixel changed on this canvas ----------------
-// The device shows /touchtest.html, which flips the whole screen black ↔ white per touch.
+// The device shows the bench page (touchtest.html), which flips the whole screen black ↔ white per touch.
 // Send time and paint time come from this worker's clock; the frame's server receive time
 // splits the total into device side (input → render → encode → adb → server) and viewer side.
 let bench = null;
@@ -261,6 +264,6 @@ function report() {
   };
   post(out);
   // Every 5 s the server keeps a copy so the numbers can be read outside the view.
-  if (++reportCount % 5 === 0) fetch("/stats", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(out) }).catch(() => {});
+  if (++reportCount % 5 === 0) fetch("/stats", { method: "POST", headers: { "content-type": "application/json", "x-mobile-pane-key": pageKey }, body: JSON.stringify(out) }).catch(() => {});
   Object.assign(stats, { painted: 0, decoded: 0, dropped: 0, resets: 0, bytes: 0, maxQueue: 0, latency: [] });
 }

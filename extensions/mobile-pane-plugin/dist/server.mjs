@@ -1,19 +1,19 @@
 // Mobile Pane server: serves the viewer, lists devices and streams scrcpy H.264 over WebSocket.
-// Also serves the capability probe (/probe.html) for checking other machines.
+import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
-import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { acceptWebSocket } from "./ws.mjs";
-import { androidSdk, listDevices, listAvds, startAvd, stopAvd, run, startScrcpy, rotatePhone, CONTROL_RESET_VIDEO } from "./android.mjs";
+import { androidSdk, defaultDataDir, listDevices, listAvds, startAvd, stopAvd, run, startScrcpy, rotatePhone, CONTROL_RESET_VIDEO } from "./android.mjs";
 import { listSims, bootSim, shutdownSim, startSimStream, ALLOWED_INPUT_TAGS } from "./ios.mjs";
 import { grpcEndpoint, startGrpcStream } from "./emulator-grpc.mjs";
 import { wifiState, connectPhone, startQr, cancelQr, restartAdb } from "./wifi.mjs";
 import { detectProject, listVariants, recentProjects, rememberProject } from "./project.mjs";
-import { startRun, stopRun, reloadRun, runState, installFlutter, runningSerial } from "./runner.mjs";
+import { startRun, stopRun, reloadRun, runState, installFlutter, deviceInRun } from "./runner.mjs";
 import { sweep } from "./device-lock.mjs";
-import { getSettings, saveSettings, shutdownDevice } from "./idle-shutdown.mjs";
+import { forgetStarted, getSettings, markStarted, markUsed, saveSettings, shutdownFor } from "./idle-shutdown.mjs";
 
 const port = Number.parseInt(process.argv[2] ?? "", 10);
 if (!Number.isInteger(port) || port < 1) {
@@ -21,21 +21,36 @@ if (!Number.isInteger(port) || port < 1) {
 }
 
 const here = dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = process.env.GHOSTEX_EXTENSION_DATA_DIR || join(homedir(), ".cache", "ghostex-mobile-pane");
+const DATA_DIR = defaultDataDir();
 const STATIC = {
   "/": ["index.html", "text/html; charset=utf-8"],
   "/viewer-worker.js": ["viewer-worker.js", "text/javascript; charset=utf-8"],
   "/control.js": ["control.js", "text/javascript; charset=utf-8"],
-  "/probe.html": ["probe.html", "text/html; charset=utf-8"],
-  "/probe-worker.js": ["probe-worker.js", "text/javascript; charset=utf-8"],
-  "/touchtest.html": ["touchtest.html", "text/html; charset=utf-8"],
   "/qr.js": ["qr.js", "text/javascript; charset=utf-8"],
   "/run.js": ["run.js", "text/javascript; charset=utf-8"],
 };
 const now = () => performance.timeOrigin + performance.now();
 // Any web page can open a WebSocket or POST to 127.0.0.1, so only our own page may stream,
-// control a device, or start/stop emulators.
+// control a device, or start/stop emulators. The Host check stops DNS rebinding (a page on another
+// name that resolves to 127.0.0.1 reading /devices, /run/state or the page itself).
 const ALLOWED_ORIGINS = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]);
+const ALLOWED_HOSTS = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
+// A random key per server launch, written into the page Ghostex loads. Every POST and every stream must
+// carry it (header `x-mobile-pane-key`, or `?key=` on the WebSocket), so a local program that is not the
+// view cannot start emulators, run builds or inject input by forging an Origin header.
+const KEY = randomBytes(24).toString("hex");
+const keyOk = (value) => typeof value === "string" && value.length === KEY.length && timingSafeEqual(Buffer.from(value), Buffer.from(KEY));
+/** JSON from a WebSocket text message, or null for anything that is not a JSON object. */
+const parseMessage = (text) => {
+  try {
+    const m = JSON.parse(text);
+    return m && typeof m === "object" ? m : null;
+  } catch {
+    return null;
+  }
+};
+/** The viewer is in use on this device: the idle shutdown leaves it alone (idle-shutdown.mjs). */
+const noteUse = (id) => markUsed(DATA_DIR, id).catch(() => {});
 // Past this much unsent data the viewer is behind (slow link): drop to the next keyframe instead of queueing.
 const MAX_BUFFERED = 2 << 20;
 // Control message types a viewer may send (see public/control.js); everything else is dropped.
@@ -145,12 +160,12 @@ async function streamVideo(ws, url) {
     const session = hub?.session;
     if (!session) return;
     if (typeof msg !== "string") {
-      if (msg.length <= MAX_CONTROL_BYTES && ALLOWED_CONTROL.has(msg[0])) session.sendControl(msg);
+      if (msg.length <= MAX_CONTROL_BYTES && ALLOWED_CONTROL.has(msg[0])) session.sendControl(msg), noteUse(serial);
       return;
     }
-    const m = JSON.parse(msg);
-    if (m.type === "resetVideo") hub.requestKey();
-    if (m.type === "rotate") rotateDevice(serial, session);
+    const m = parseMessage(msg);
+    if (m?.type === "resetVideo") hub.requestKey();
+    if (m?.type === "rotate") rotateDevice(serial, session), noteUse(serial);
   };
   hub = await joinHub(`scrcpy:${serial}`, ws, (h) => {
     h.requestKey = () => h.session?.sendControl(CONTROL_RESET_VIDEO);
@@ -186,15 +201,18 @@ async function streamEmulatorGrpc(ws, serial, maxSize) {
       // Without a video stream scrcpy injects raw device pixels: rescale from the frame size.
       const at = msg[0] === 2 ? 10 : msg[0] === 3 ? 1 : -1;
       if (at >= 0) {
+        if (msg.length < at + 12) return; // position (2 × i32) and frame size (2 × u16) must be there
         const fw = msg.readUInt16BE(at + 8), fh = msg.readUInt16BE(at + 10);
+        if (!fw || !fh) return;
         msg.writeInt32BE(Math.round((msg.readInt32BE(at) * hub.device.width) / fw), at);
         msg.writeInt32BE(Math.round((msg.readInt32BE(at + 4) * hub.device.height) / fh), at + 4);
       }
       hub.input.sendControl(msg);
+      noteUse(serial);
       return;
     }
-    const m = JSON.parse(msg);
-    if (m.type === "rotate") rotateDevice(serial, hub.input);
+    const m = parseMessage(msg);
+    if (m?.type === "rotate") rotateDevice(serial, hub.input), noteUse(serial);
   };
   hub = await joinHub(`grpc:${serial}`, ws, (h) => {
     h.onJoin = (viewer) => h.last && viewer.sendBinary(...h.last);
@@ -232,6 +250,8 @@ async function streamEmulatorGrpc(ws, serial, maxSize) {
 // ---- /video?sim=<udid>: iOS Simulator through serve-sim -----------------------
 // Same wire as Android (Annex-B; flags 1 config, 2 keyframe) plus 8 = JPEG seed of the current screen.
 
+const simViewers = new Map(); // ws → udid
+
 async function streamSimVideo(ws, udid, mjpeg = false) {
   let session = null;
   let skipToKey = false;
@@ -241,16 +261,22 @@ async function streamSimVideo(ws, udid, mjpeg = false) {
     h.writeDoubleLE(now(), 1);
     return h;
   };
-  ws.onclose = () => session?.close();
+  simViewers.set(ws, udid);
+  ws.onclose = () => {
+    simViewers.delete(ws);
+    session?.close();
+  };
   ws.onmessage = (msg) => {
     if (typeof msg !== "string") {
-      if (msg.length <= 4096 && ALLOWED_INPUT_TAGS.has(msg[0])) session?.sendInput(msg);
+      if (msg.length <= 4096 && ALLOWED_INPUT_TAGS.has(msg[0])) session?.sendInput(msg), noteUse(udid);
       return;
     }
-    const m = JSON.parse(msg);
+    const m = parseMessage(msg);
+    if (!m) return;
+    noteUse(udid);
     if (m.type === "resetVideo") session?.requestKeyframe();
     if (m.type === "rotate") session?.rotate();
-    if (m.type === "paste") session?.paste(m.text);
+    if (m.type === "paste" && typeof m.text === "string") session?.paste(m.text);
     if (m.type === "copy") session?.copy().then((text) => text && ws.sendText(JSON.stringify({ type: "clipboard", text })));
   };
   try {
@@ -291,70 +317,56 @@ async function rotateDevice(serial, session) {
 }
 
 // ---- latency benchmark ---------------------------------------------------------
-// Opens /touchtest.html (whole screen flips black/white per touch) in the device's browser.
+// Opens a test page (whole screen flips black/white per touch) in the device's browser. The page comes
+// from a separate listener that serves only that page, so the `adb reverse` a phone needs to reach it
+// never exposes this server to the phone's apps; the reverse and the listener close when the bench ends.
+
+let bench = null; // { serial, adb, port, server, timer }
+
+async function closeBench() {
+  const b = bench;
+  bench = null;
+  if (!b) return;
+  clearTimeout(b.timer);
+  b.server.close();
+  if (b.serial) await run(b.adb, ["-s", b.serial, "reverse", "--remove", `tcp:${b.port}`]);
+}
 
 async function openTouchTest({ kind, id }) {
-  const page = `http://127.0.0.1:${port}/touchtest.html`;
+  await closeBench();
+  const page = await readFile(join(here, "public", "touchtest.html"));
+  const server = createServer((request, response) =>
+    response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }).end(page));
+  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+  const benchPort = server.address().port;
+  // A bench that is never closed (view reloaded mid-run) still ends: 20 taps take well under a minute.
+  bench = { serial: null, port: benchPort, server, timer: setTimeout(() => closeBench().catch(() => {}), 120000) };
+  bench.timer.unref?.();
+  const url = `http://127.0.0.1:${benchPort}/`;
   if (kind === "ios") {
     if (!(await listSims()).some((s) => s.udid === id && s.state !== "stopped")) throw new Error("simulator not booted");
-    const r = await run("xcrun", ["simctl", "openurl", id, page]);
+    const r = await run("xcrun", ["simctl", "openurl", id, url]);
     if (!r.ok) throw new Error(r.stderr || "simctl openurl failed");
     return;
   }
   if (!(await listDevices()).some((d) => d.serial === id && d.state === "device")) throw new Error("device not connected");
   const { adb } = await androidSdk();
-  // The device reaches this server through adb reverse on the same port number.
-  const rev = await run(adb, ["-s", id, "reverse", `tcp:${port}`, `tcp:${port}`]);
+  // The device reaches the bench page through adb reverse on the same port number.
+  const rev = await run(adb, ["-s", id, "reverse", `tcp:${benchPort}`, `tcp:${benchPort}`]);
   if (!rev.ok) throw new Error(rev.stderr || "adb reverse failed");
-  const r = await run(adb, ["-s", id, "shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", page]);
+  Object.assign(bench, { serial: id, adb });
+  const r = await run(adb, ["-s", id, "shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", url]);
   if (!r.ok) throw new Error(r.stderr || "am start failed");
 }
 
-// ---- capability probe endpoints ------------------------------------------------
-
-function probeEcho(ws) {
-  ws.onmessage = (msg) => {
-    if (typeof msg !== "string") return ws.sendBinary(msg); // RTT echo
-    const m = JSON.parse(msg);
-    if (m.type !== "burst") return;
-    const frame = Buffer.alloc(m.size);
-    for (let i = 0; i < m.n; i++) {
-      frame.writeDoubleLE(now(), 0);
-      ws.sendBinary(frame);
-    }
-    ws.sendText(JSON.stringify({ type: "burst-done" }));
-  };
-}
-
-async function hostEnv() {
-  const { sdk, adb, emulator } = await androidSdk();
-  const [devices, avds, sims] = await Promise.all([
-    listDevices(),
-    emulator ? run(emulator, ["-list-avds"]) : null,
-    process.platform === "darwin" ? run("xcrun", ["simctl", "list", "devices", "available", "-j"]) : null,
-  ]);
-  let simulators = null;
-  if (sims?.ok) {
-    const all = Object.values(JSON.parse(sims.stdout).devices).flat();
-    simulators = { available: all.length, booted: all.filter((d) => d.state === "Booted").length };
-  }
-  return {
-    node: process.version,
-    platform: `${process.platform}/${process.arch}`,
-    cwd: process.cwd(),
-    ghostexEnvKeys: Object.keys(process.env).filter((k) => k.startsWith("GHOSTEX_")), // names only: values hold tokens
-    androidSdk: sdk,
-    adb,
-    emulator,
-    adbDevices: devices.map((d) => `${d.serial} ${d.state}`),
-    avds: avds?.ok ? avds.stdout.split("\n").filter(Boolean) : null,
-    simulators,
-  };
-}
+// Ghostex stopping the server mid-bench: remove the reverse before exiting (exit handlers must be synchronous).
+process.on("exit", () => {
+  if (bench?.serial) spawnSync(bench.adb, ["-s", bench.serial, "reverse", "--remove", `tcp:${bench.port}`], { timeout: 3000, stdio: "ignore" });
+});
 
 // ---- HTTP ------------------------------------------------------------------
 
-const memory = { report: null, stats: null };
+const memory = { stats: null, bench: null };
 
 function readBody(request) {
   return new Promise((resolve, reject) => {
@@ -375,27 +387,46 @@ const json = (response, status, body) =>
 
 const server = createServer(async (request, response) => {
   const url = new URL(request.url, "http://127.0.0.1");
+  if (!ALLOWED_HOSTS.has(request.headers.host)) return json(response, 403, { error: "forbidden host" });
   if (request.method !== "GET" && !ALLOWED_ORIGINS.has(request.headers.origin)) return json(response, 403, { error: "forbidden origin" });
+  if (request.method !== "GET" && !keyOk(request.headers["x-mobile-pane-key"])) return json(response, 403, { error: "missing or wrong key: reload the view" });
   try {
     if (url.pathname === "/health") return json(response, 200, { ok: true });
     if (url.pathname === "/devices") return json(response, 200, await listDevices());
     if (url.pathname === "/avds") return json(response, 200, await listAvds());
     if (url.pathname === "/sims") return json(response, 200, await listSims());
-    if (url.pathname === "/sims/boot" && request.method === "POST") return json(response, 200, await bootSim(JSON.parse(await readBody(request)).udid));
+    if (url.pathname === "/sims/boot" && request.method === "POST") {
+      const { udid } = JSON.parse(await readBody(request));
+      const sims = await listSims();
+      const wasStopped = sims.some((s) => s.udid === udid && s.state === "stopped");
+      const booted = await bootSim(udid);
+      if (wasStopped) await markStarted(DATA_DIR, udid, "ios");
+      return json(response, 200, booted);
+    }
     if (url.pathname === "/bench/open" && request.method === "POST") {
       await openTouchTest(JSON.parse(await readBody(request)));
       return json(response, 200, { ok: true });
     }
+    if (url.pathname === "/bench/close" && request.method === "POST") {
+      await closeBench();
+      return json(response, 200, { ok: true });
+    }
     if (url.pathname === "/sims/shutdown" && request.method === "POST") {
-      await shutdownSim(JSON.parse(await readBody(request)).udid);
+      const { udid } = JSON.parse(await readBody(request));
+      await shutdownSim(udid);
+      await forgetStarted(DATA_DIR, udid);
       return json(response, 200, { ok: true });
     }
     if (url.pathname === "/avds/start" && request.method === "POST") {
       await mkdir(DATA_DIR, { recursive: true });
-      return json(response, 200, await startAvd(JSON.parse(await readBody(request)).name, DATA_DIR));
+      const avd = await startAvd(JSON.parse(await readBody(request)).name, DATA_DIR);
+      if (avd.state === "booting" && avd.serial) await markStarted(DATA_DIR, avd.serial, avd.name);
+      return json(response, 200, avd);
     }
     if (url.pathname === "/avds/stop" && request.method === "POST") {
-      await stopAvd(JSON.parse(await readBody(request)).serial);
+      const { serial } = JSON.parse(await readBody(request));
+      await stopAvd(serial);
+      await forgetStarted(DATA_DIR, serial);
       return json(response, 200, { ok: true });
     }
     if (url.pathname === "/settings") return json(response, 200, request.method === "POST" ? await saveSettings(DATA_DIR, JSON.parse(await readBody(request))) : await getSettings(DATA_DIR));
@@ -453,7 +484,14 @@ const server = createServer(async (request, response) => {
       }
     }
     if (url.pathname === "/run/stop" && request.method === "POST") {
-      await stopRun();
+      let body;
+      try {
+        body = JSON.parse(await readBody(request));
+      } catch {
+        return json(response, 400, { error: "Invalid JSON body" });
+      }
+      if (typeof body?.path !== "string" || !body.path) return json(response, 400, { error: "Missing project path" });
+      await stopRun(body.path);
       return json(response, 200, { ok: true });
     }
     if (url.pathname === "/run/reload" && request.method === "POST") {
@@ -463,8 +501,9 @@ const server = createServer(async (request, response) => {
       } catch {
         return json(response, 400, { error: "Invalid JSON body" });
       }
+      if (typeof body?.path !== "string" || !body.path) return json(response, 400, { error: "Missing project path" });
       try {
-        await reloadRun(Boolean(body?.full));
+        await reloadRun(body.path, Boolean(body?.full));
         return json(response, 200, { ok: true });
       } catch (err) {
         return json(response, 400, { error: err.message });
@@ -472,7 +511,7 @@ const server = createServer(async (request, response) => {
     }
     if (url.pathname === "/run/state") {
       const since = Number(url.searchParams.get("since")) || 0;
-      return json(response, 200, runState(since));
+      return json(response, 200, runState(url.searchParams.get("path"), since));
     }
     if (url.pathname === "/run/install-flutter" && request.method === "POST") {
       await mkdir(DATA_DIR, { recursive: true });
@@ -496,24 +535,15 @@ const server = createServer(async (request, response) => {
       if (pinned !== version) {
         return json(response, 400, { error: `Requested Flutter version ${version} does not match pinned version ${pinned}` });
       }
-      const res = await installFlutter(version);
+      const res = await installFlutter(project.path, version);
       return json(response, 200, res ?? { ok: true });
     }
-    if (url.pathname === "/env") return json(response, 200, await hostEnv());
-    if (url.pathname === "/stream") {
-      const n = Math.min(Number(url.searchParams.get("n")) || 50, 500);
-      const size = Math.min(Number(url.searchParams.get("size")) || 100_000, 2_000_000);
-      response.writeHead(200, { "content-type": "application/octet-stream", "cache-control": "no-store" });
-      const chunk = Buffer.alloc(size);
-      for (let i = 0; i < n; i++) response.write(chunk);
-      return response.end();
-    }
-    // Viewer stats and probe reports are kept so agents can read real numbers.
-    for (const kind of ["stats", "report", "bench"]) {
+    // Viewer stats and bench results are kept so agents can read real numbers.
+    for (const kind of ["stats", "bench"]) {
       if (url.pathname !== `/${kind}`) continue;
       if (request.method === "POST") {
         memory[kind] = { receivedAt: new Date().toISOString(), userAgent: request.headers["user-agent"], ...JSON.parse(await readBody(request)) };
-        const file = join(DATA_DIR, { report: "fase0-report.json", stats: "viewer-stats.json", bench: "bench.json" }[kind]);
+        const file = join(DATA_DIR, { stats: "viewer-stats.json", bench: "bench.json" }[kind]);
         await mkdir(DATA_DIR, { recursive: true });
         await writeFile(file, JSON.stringify(memory[kind], null, 2));
         return json(response, 200, { ok: true, file });
@@ -522,7 +552,8 @@ const server = createServer(async (request, response) => {
     }
     const file = STATIC[url.pathname];
     if (file) {
-      const body = await readFile(join(here, "public", file[0]));
+      let body = await readFile(join(here, "public", file[0]));
+      if (file[0] === "index.html") body = body.toString().replace("__MOBILE_PANE_KEY__", KEY);
       return response.writeHead(200, { "content-type": file[1], "cache-control": "no-store" }).end(body);
     }
     response.writeHead(404).end("Not found");
@@ -533,20 +564,22 @@ const server = createServer(async (request, response) => {
 
 server.on("upgrade", (request, socket) => {
   const url = new URL(request.url, "http://127.0.0.1");
-  if (!ALLOWED_ORIGINS.has(request.headers.origin)) {
+  if (!ALLOWED_HOSTS.has(request.headers.host) || !ALLOWED_ORIGINS.has(request.headers.origin) || !keyOk(url.searchParams.get("key"))) {
     socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
     return;
   }
-  if (url.pathname !== "/video" && url.pathname !== "/ws") return socket.destroy();
+  if (url.pathname !== "/video") return socket.destroy();
   const ws = acceptWebSocket(request, socket);
   if (!ws) return;
-  if (url.pathname === "/video" && url.searchParams.get("sim")) streamSimVideo(ws, url.searchParams.get("sim"), url.searchParams.get("video") === "mjpeg");
-  else if (url.pathname === "/video") streamVideo(ws, url);
-  else probeEcho(ws);
+  if (url.searchParams.get("sim")) streamSimVideo(ws, url.searchParams.get("sim"), url.searchParams.get("video") === "mjpeg");
+  else streamVideo(ws, url);
 });
 
-// Locks of owners that never released go stale after 3 minutes with nobody to notice: look every 30 s.
+// Every 30 s: a device shown in a pane counts as in use, and locks of owners that never released (stale after
+// 3 minutes with nobody to notice) shut their device down when the setting is on (idle-shutdown.mjs decides which).
 setInterval(() => {
-  getSettings(DATA_DIR).then((s) => s.shutdownIdle && sweep(DATA_DIR, shutdownDevice, (id) => id === runningSerial())).catch(() => {});
+  for (const [key, hub] of hubs) if (hub.viewers.size) noteUse(key.slice(key.indexOf(":") + 1));
+  for (const udid of new Set(simViewers.values())) noteUse(udid);
+  getSettings(DATA_DIR).then((s) => s.shutdownIdle && sweep(DATA_DIR, shutdownFor(DATA_DIR), deviceInRun)).catch(() => {});
 }, 30000).unref?.(); // a failed sweep just tries again in 30 s
 server.listen(port, "127.0.0.1", () => console.log(`mobile-pane on http://127.0.0.1:${port}`));

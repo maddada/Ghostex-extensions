@@ -2,7 +2,7 @@
 // Coordinates are normalized 0..1 on both platforms; `ui` returns element centers in the same units,
 // so an agent can pass them straight to `tap`.
 import { execFile } from "node:child_process";
-import { mkdir, access, readFile } from "node:fs/promises";
+import { mkdir, access } from "node:fs/promises";
 import { join } from "node:path";
 import { androidSdk, listDevices, run, displayRotation } from "./android.mjs";
 import { listSims, simInput, simAccessibility, simPasteboard } from "./ios.mjs";
@@ -43,33 +43,14 @@ function paneSessionRef() {
 }
 
 /**
- * Opens the Mobile Pane view beside the agent's chat, shown rather than a background tab.
- * `ghostex extensions open` only adds a background tab (`--background`) or waits on an Open toast
- * that a thread never shows, and a thread's env names the thread, not the coordinator's chat the
- * user is watching, so call gxserver's openExtensionView directly with the Ghostex token every
- * agent session has. Older Ghostex (no token/URL) falls back to the CLI.
+ * Asks Ghostex to show the Mobile Pane view beside the agent's chat, through the supported CLI: Ghostex
+ * shows the user an Open toast first unless they let agents open pages without asking. One request,
+ * fire and forget; an older Ghostex without `extensions open` just leaves the pane closed.
  */
-export async function openPane() {
+export function openPane() {
   const ref = paneSessionRef();
-  const [projectId, sessionId] = ref.split(":").slice(-2);
-  const base = process.env.GHOSTEX_GXSERVER_BASE_URL || process.env.GHOSTEX_API_URL;
   try {
-    let token = process.env.GHOSTEX_API_TOKEN;
-    if (!token && process.env.GHOSTEX_GXSERVER_AUTH_TOKEN_FILE) token = (await readFile(process.env.GHOSTEX_GXSERVER_AUTH_TOKEN_FILE, "utf8")).trim();
-    if (base && token && projectId && sessionId) {
-      const r = await fetch(`${base}/api/openExtensionView`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify({ protocolVersion: Number(process.env.GHOSTEX_GXSERVER_PROTOCOL_VERSION) || 1, params: { id: "mobile-pane-plugin", projectId, sessionId } }),
-        signal: AbortSignal.timeout(5000),
-      });
-      const answer = await r.json().catch(() => null);
-      if (r.ok && answer?.result?.ok !== false && answer?.result?.shown !== false) return;
-    }
-  } catch {}
-  // Fallback: the CLI asks with a toast (no --background, which would only add a hidden tab).
-  try {
-    execFile("ghostex", ["extensions", "open", "mobile-pane-plugin", ...(ref ? ["--session", ref] : [])], { timeout: 5000, stdio: "ignore" }, () => {}).on("error", () => {}).unref();
+    execFile("ghostex", ["extensions", "open", "mobile-pane-plugin", ...(ref ? ["--session", ref] : [])], { timeout: 5000 }, () => {}).on("error", () => {}).unref();
   } catch {}
 }
 
@@ -216,7 +197,6 @@ export async function install(args, dataDir) {
   if (typeof path !== "string" || !path.startsWith("/")) throw new Error("path must be an absolute path");
   await access(path);
   await hold(t, args, dataDir);
-  await openPane();
   if (t.platform === "ios") {
     if (!/\.app\/?$/.test(path)) throw new Error("iOS Simulator installs a built .app folder");
     const r = await run("xcrun", ["simctl", "install", t.device, path], 300000);
@@ -233,7 +213,7 @@ export async function launch(args, dataDir) {
   const t = await target(device);
   if (typeof app !== "string" || !/^[A-Za-z0-9._-]+$/.test(app)) throw new Error("app must be a package name or bundle id");
   await hold(t, args, dataDir);
-  await openPane();
+  openPane(); // once per run of an app: install alone does not open it, launch does
   if (t.platform === "ios") {
     const r = await run("xcrun", ["simctl", "launch", t.device, app], 60000);
     if (!r.ok) throw new Error(r.stderr || "simctl launch failed");
@@ -289,6 +269,6 @@ export const HELP = {
   key: "{device?, key}: home, back (Android), recents, enter, delete, … ",
   install: "{device?, path}: absolute path to an .apk (Android) or a built .app folder (iOS Simulator).",
   launch: "{device?, app}: package name (Android) or bundle id (iOS).",
-  release: "{device?} → {released: [device ids]}. Call it when you finish testing so other projects can use the device. An emulator or Simulator nobody else is waiting for is shut down (never a real phone). tap, swipe, type, key, install and launch lock the device for your project; another project's agent waits (up to `wait` seconds, default 600) until you release or stop acting for 3 minutes.",};
+  release: "{device?} → {released: [device ids]}. Call it when you finish testing so other projects can use the device. If the user turned on "Shut down emulators started here" in Devices, an emulator or Simulator that Mobile Pane started, nobody else waits for and nobody used in the pane lately is shut down (never a real phone). tap, swipe, type, key, install and launch lock the device for your project; another project's agent waits (up to `wait` seconds, default 600) until you release or stop acting for 3 minutes.",};
 
 export const ACTIONS = { devices, screenshot, tap, swipe, type, key, install, launch, ui, release };

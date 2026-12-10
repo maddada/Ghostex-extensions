@@ -2,6 +2,10 @@
 // ponytail: no fragmentation/extensions; client→server messages are small JSON. Swap for `ws` if that changes.
 import { createHash } from "node:crypto";
 
+// Viewer → server messages are input and small JSON (a paste is the largest); anything bigger, or an
+// unmasked client frame (RFC 6455 requires masking), ends the connection instead of being buffered.
+const MAX_FRAME = 1 << 20;
+
 const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 function frameHeader(opcode, len) {
@@ -28,6 +32,7 @@ function readFrame(buf) {
     len = Number(buf.readBigUInt64BE(2));
     off = 10;
   }
+  if (!masked || len > MAX_FRAME) return { invalid: true };
   const maskOff = off;
   if (masked) off += 4;
   if (buf.length < off + len) return null;
@@ -84,6 +89,11 @@ export function acceptWebSocket(request, socket) {
     pending = pending.length ? Buffer.concat([pending, chunk]) : chunk;
     let frame;
     while ((frame = readFrame(pending))) {
+      if (frame.invalid) {
+        pending = Buffer.alloc(0);
+        socket.destroy(); // "close" then runs onclose once
+        return;
+      }
       pending = pending.subarray(frame.size);
       if (frame.opcode === 0x8) return ws.close();
       if (frame.opcode === 0x9) socket.write(Buffer.concat([frameHeader(0xa, frame.payload.length), frame.payload]));

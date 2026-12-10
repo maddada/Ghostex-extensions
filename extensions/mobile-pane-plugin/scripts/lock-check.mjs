@@ -68,9 +68,10 @@ assert.equal((await holders(dir))["emulator-5554"].project, "b");
 await release(dir, B, "emulator-5554", stub);
 assert.deepEqual(down.splice(0), ["emulator-5554"]);
 
-// a real phone is released like any device; the stub sees the id and decides (idle-shutdown.mjs ignores it)
-const { shutdownDevice } = await import("../src/idle-shutdown.mjs");
-for (const id of ["192.168.1.20:37123", "adb-R5CT123-abc._adb-tls-connect._tcp", "R5CT123ABC"]) assert.equal(await shutdownDevice(id), undefined);
+// the real shutdown is off by default, and leaves alone what Mobile Pane did not start: phones, and emulators started elsewhere
+const { getSettings, shutdownFor } = await import("../src/idle-shutdown.mjs");
+assert.equal((await getSettings(dir)).shutdownIdle, false);
+for (const id of ["192.168.1.20:37123", "adb-R5CT123-abc._adb-tls-connect._tcp", "R5CT123ABC", "emulator-5590"]) assert.equal(await shutdownFor(dir)(id), undefined);
 
 // a stale lock: the sweep shuts the device down once and clears the lock
 assert.equal(await acquire(dir, "emulator-5556", A, fast), true);

@@ -3,7 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="mobile-pane-key" content="__MOBILE_PANE_KEY__">
 <title>Mobile Pane</title>
+<script>
+  // The server writes a per-launch key into this page and refuses POSTs and streams without it
+  // (server.mjs). Every same-origin request of the page, run.js included, carries it.
+  window.MOBILE_PANE_KEY = document.querySelector('meta[name="mobile-pane-key"]').content;
+  const pageFetch = window.fetch.bind(window);
+  window.fetch = (input, init = {}) => {
+    const headers = new Headers(init.headers);
+    headers.set("x-mobile-pane-key", window.MOBILE_PANE_KEY);
+    return pageFetch(input, { ...init, headers });
+  };
+</script>
 <style>
   :root { --bg: #f4f4f5; --fg: #18181b; --muted: #71717a; --bar: #ffffff; --line: #e4e4e7; --bad: #b91c1c; --focus: #2563eb; --good: #16a34a; }
   @media (prefers-color-scheme: dark) { :root { --bg: #0e0e10; --fg: #f4f4f5; --muted: #a1a1aa; --bar: #18181b; --line: #27272a; --bad: #f87171; --focus: #60a5fa; --good: #4ade80; } }
@@ -220,7 +232,7 @@
     <div id="qrBox" hidden>
       <div id="qrImg"></div>
       <ol>
-        <li>On the phone: Settings › Developer options › Wireless debugging (same Wi-Fi as this Mac).</li>
+        <li>On the phone: Settings › Developer options › Wireless debugging (same Wi-Fi as this computer).</li>
         <li>Tap Pair device with QR code and scan this.</li>
       </ol>
       <p id="qrStatus" role="status"></p>
@@ -236,7 +248,7 @@
     <p id="wifiError" class="error" role="alert" hidden></p>
     <div id="wifiList"></div>
   </div>
-  <label class="setting"><input type="checkbox" id="shutdownIdle"> Shut down emulators when a project is done</label>
+  <label class="setting"><input type="checkbox" id="shutdownIdle"> Shut down emulators started here when a project is done with them</label>
 </div>
 <div id="moreMenu" popover role="menu" aria-label="More">
   <button id="frame" type="button" role="menuitemcheckbox" aria-checked="true" aria-pressed="true" title="Show a device frame around the screen">
@@ -428,10 +440,10 @@ function start(target, opts = {}) {
         setStatus(`This view can't decode H.264 (${data.message}), and phones only stream H.264.`, true);
       }
     } else if (data.type === "clipboard") {
-      // The device copied text (Android clipboard sync, or iOS after Cmd+C/X): put it on the Mac clipboard.
+      // The device copied text (Android clipboard sync, or iOS after Cmd+C/X): put it on the computer clipboard.
       navigator.clipboard.writeText(data.text).then(
         () => setStatus(`Copied from the device: “${data.text.slice(0, 40)}${data.text.length > 40 ? "…" : ""}”`),
-        () => setStatus("The device copied text, but this view could not write the Mac clipboard.", true),
+        () => setStatus("The device copied text, but this view could not write the clipboard.", true),
       );
     } else if (data.type === "bench-result") {
       benchPending?.(data.result);
@@ -443,7 +455,8 @@ function start(target, opts = {}) {
       setStatus("Stream closed. Reconnect from the device menu.", true);
     }
   };
-  worker.postMessage({ type: "start", url: `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/video?${query}`, canvas: offscreen }, [offscreen]);
+  const streamUrl = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/video?${query}&key=${window.MOBILE_PANE_KEY}`;
+  worker.postMessage({ type: "start", url: streamUrl, key: window.MOBILE_PANE_KEY, canvas: offscreen }, [offscreen]);
 }
 
 // ---- stream size follows the pane ------------------------------------------------
@@ -592,7 +605,7 @@ async function renderWifi({ phones, pairing, qr }) {
   const note = (t) => Object.assign(document.createElement("p"), { textContent: t });
   const rows = phones.map((p) => row(
     p.model ?? p.name,
-    `${p.serial ? "Connected" : p.paired ? "Paired" : "Not paired with this Mac yet"} · ${p.address}`,
+    `${p.serial ? "Connected" : p.paired ? "Paired" : "Not paired with this computer yet"} · ${p.address}`,
     false,
     p.serial ? "Show" : "Connect",
     async () => {
@@ -605,7 +618,7 @@ async function renderWifi({ phones, pairing, qr }) {
       }
     },
   ));
-  if (!phones.length) rows.push(note("No phone found. Turn on Wireless debugging on the phone, on the same Wi-Fi as this Mac. Still nothing? Turn on Ghostex in System Settings › Privacy & Security › Local Network."));
+  if (!phones.length) rows.push(note("No phone found. Turn on Wireless debugging on the phone, on the same Wi-Fi as this computer. Still nothing? On a Mac, turn on Ghostex in System Settings › Privacy & Security › Local Network."));
   $("wifiList").replaceChildren(...rows);
 
   // Phones showing a pairing code. Rebuilt only on change: that would close an open dropdown.
@@ -986,6 +999,7 @@ async function runBench(taps = 20) {
   } catch (e) {
     setStatus(`Bench failed: ${e.message}`, true);
   } finally {
+    postJson("/bench/close", {}).catch(() => {}); // removes the adb reverse to the test page
     $("bench").disabled = false;
   }
 }
