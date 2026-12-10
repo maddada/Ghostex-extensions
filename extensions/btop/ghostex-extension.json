@@ -3,12 +3,13 @@
   "name": "btop",
   "title": "System Monitor",
   "description": "Monitor system resources and processes with btop in a terminal pane.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": "Ghostex",
   "icon": "icon.svg",
   "categories": [
     "Developer Tools"
   ],
+  "scope": "app",
   "kind": "terminal-pane",
   "terminal": {
     "command": "btop",

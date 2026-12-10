@@ -104,6 +104,13 @@
           },
           "description": "Host capabilities requested by the extension and shown for install consent. projects.read, sessions.read, sessions.open, agents.start, agents.message (an agent may message the extension about its own thread) sessions.message (after a tap on a thread's panel, the extension may send that thread one short message) and agents.note (its agentNote joins the note ordinary agent sessions get when they start) are the scoped permissions of sidebar extensions: they reach only the extension API (/api/ext/v1) and the panel actions Ghostex runs."
         },
+        "scope": {
+          "enum": [
+            "project",
+            "app"
+          ],
+          "description": "Where Ghostex puts the extension's launcher. project: it works on the project on screen and lives in the work area header only. app: it is app-wide and may also be pinned on the sidebar's rail (a view extension that turns on is pinned there). Without it Ghostex uses app for sidebar extensions and project for every other kind. Ghostex newer than 12.15 reads it; older Ghostex ignores it."
+        },
         "agentNote": {
           "type": "string",
           "minLength": 1,

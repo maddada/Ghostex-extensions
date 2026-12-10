@@ -7,6 +7,7 @@
   "author": "Your Name",
   "icon": "icon.svg",
   "categories": ["Developer Tools"],
+  "scope": "project",
   "kind": "terminal-pane",
   "terminal": {
     "command": "printf 'Hello from a Ghostex terminal extension\\n'",

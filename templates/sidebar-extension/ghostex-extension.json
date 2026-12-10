@@ -9,6 +9,7 @@
   "categories": [
     "Productivity"
   ],
+  "scope": "app",
   "kind": "sidebar",
   "sidebar": {
     "mode": {

@@ -3,10 +3,11 @@
   "name": "prerender-buddy",
   "title": "Prerender Buddy",
   "description": "Open your Prerender Buddy workspace beside your agent to review AI visibility, crawler access, website health, and articles.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": "Prerender Buddy",
   "icon": "icon.svg",
   "categories": ["Dev Tools", "Productivity"],
+  "scope": "project",
   "placements": ["view"],
   "defaultPlacement": "view",
   "server": {

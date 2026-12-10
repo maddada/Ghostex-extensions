@@ -3,10 +3,11 @@
   "name": "workbench",
   "title": "Workbench",
   "description": "Your projects as a map, and a Today list, in the sidebar.",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "author": "Ghostex",
   "icon": "icon.svg",
   "categories": ["Productivity"],
+  "scope": "app",
   "kind": "sidebar",
   "sidebar": {
     "mode": { "title": "Workbench" },

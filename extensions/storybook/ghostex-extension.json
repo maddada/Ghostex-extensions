@@ -3,10 +3,11 @@
   "name": "storybook",
   "title": "Storybook",
   "description": "Open the current project's Storybook component workshop in a Ghostex view.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": "Mohamad Yahia",
   "icon": "icon.svg",
   "categories": ["Dev Tools"],
+  "scope": "project",
   "placements": ["view"],
   "defaultPlacement": "view",
   "server": {

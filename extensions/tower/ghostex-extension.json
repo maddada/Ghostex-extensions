@@ -3,10 +3,11 @@
   "name": "tower",
   "title": "Tower",
   "description": "Open the Tower planning app (tower.wecourts.com) in a Ghostex view.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": "Mohamad Yahia",
   "icon": "icon.svg",
   "categories": ["Productivity"],
+  "scope": "app",
   "placements": ["view"],
   "defaultPlacement": "view",
   "server": {

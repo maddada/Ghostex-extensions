@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.2] - {PR_MERGE_DATE}
+
+- Say the extension's scope (`app`): it is app-wide, not tied to the project on screen.
+
 ## [Nothing in the sidebar] - {PR_MERGE_DATE}
 
 - Work items no longer adds a button or list to the sidebar (the Work list, once Briefs). The Work

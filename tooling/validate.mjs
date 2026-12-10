@@ -44,7 +44,12 @@ const COMMON_FIELDS = new Set([
   "permissions",
   "skill",
   "agentNote",
+  "scope",
 ]);
+// Where the extension's launcher lives in Ghostex: `project` ones only in the work area header,
+// `app` ones may also be pinned on the sidebar's rail. Ghostex reads a manifest without it as
+// `app` for sidebar extensions and `project` for every other kind; older Ghostex ignores it.
+const SCOPES = new Set(["project", "app"]);
 const WEB_FIELDS = new Set([
   ...COMMON_FIELDS,
   "placements",
@@ -424,6 +429,9 @@ export function validateManifest(manifest, options = {}) {
   }
   if ("$schema" in manifest && typeof manifest.$schema !== "string") {
     errors.push("manifest.$schema must be a string");
+  }
+  if ("scope" in manifest && !SCOPES.has(manifest.scope)) {
+    errors.push(`manifest.scope must be one of: ${[...SCOPES].join(", ")}`);
   }
 
   validateUniqueStringArray(

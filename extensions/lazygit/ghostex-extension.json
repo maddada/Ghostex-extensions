@@ -3,12 +3,13 @@
   "name": "lazygit",
   "title": "Lazygit",
   "description": "Manage the active project's Git repository with Lazygit in a terminal pane.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": "Ghostex",
   "icon": "icon.svg",
   "categories": [
     "Developer Tools"
   ],
+  "scope": "project",
   "kind": "terminal-pane",
   "terminal": {
     "command": "lazygit",

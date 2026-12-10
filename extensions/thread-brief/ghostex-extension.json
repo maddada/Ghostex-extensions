@@ -3,12 +3,13 @@
   "name": "thread-brief",
   "title": "Work items",
   "description": "Ordinary sessions keep their own work items, like a coordinator: a Work button in the header, the Work panel with a Topic, and what they ask you above the chat box.",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "author": "Ghostex",
   "icon": "icon.svg",
   "categories": [
     "Productivity"
   ],
+  "scope": "app",
   "kind": "sidebar",
   "permissions": [
     "agents.note"
