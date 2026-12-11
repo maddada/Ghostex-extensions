@@ -1,0 +1,18 @@
+{
+  "$schema": "../../schemas/ghostex-theme.schema.json",
+  "name": "gruvbox-material-light",
+  "kind": "theme",
+  "title": "Gruvbox Material Light",
+  "description": "Light theme for Ghostex inspired by Gruvbox Material in Antigravity, with warm cream panels, brown text and muted orange accents.",
+  "author": "birnayt",
+  "version": "1.0.0",
+  "categories": [
+    "themes"
+  ],
+  "credits": "Colours from Gruvbox Material by sainnhe (MIT).",
+  "theme": {
+    "mode": "light",
+    "settings": "theme.json",
+    "preview": "preview.webp"
+  }
+}

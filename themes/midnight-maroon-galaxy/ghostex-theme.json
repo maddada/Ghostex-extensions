@@ -1,0 +1,18 @@
+{
+  "$schema": "../../schemas/ghostex-theme.schema.json",
+  "name": "midnight-maroon-galaxy",
+  "kind": "theme",
+  "title": "Midnight Maroon Galaxy",
+  "description": "Deep midnight dark theme with maroon accents and a subtle cosmic nebula wallpaper.",
+  "author": "firmxn",
+  "version": "1.0.0",
+  "categories": [
+    "themes"
+  ],
+  "theme": {
+    "mode": "dark",
+    "settings": "theme.json",
+    "artwork": "art.webp",
+    "preview": "preview.webp"
+  }
+}
