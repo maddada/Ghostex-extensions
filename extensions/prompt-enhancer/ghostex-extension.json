@@ -1,0 +1,31 @@
+{
+  "$schema": "../../schemas/ghostex-extension.schema.json",
+  "name": "prompt-enhancer",
+  "title": "Prompt Enhancer",
+  "description": "Rewrites your draft as a clear, specific request to your coding agent, keeping every path, mention and link.",
+  "version": "1.0.0",
+  "author": "Ghostex",
+  "icon": "icon.svg",
+  "categories": [
+    "Chat"
+  ],
+  "kind": "script",
+  "main": "index.js",
+  "permissions": [
+    "composer.read",
+    "composer.write",
+    "ai.quick",
+    "chat.read"
+  ],
+  "contributes": {
+    "actions": [
+      {
+        "id": "enhance",
+        "title": "Enhance prompt",
+        "icon": "sparkles",
+        "key": "mod+e",
+        "needsDraft": true
+      }
+    ]
+  }
+}

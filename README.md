@@ -6,8 +6,10 @@ folder, declares its capabilities in `ghostex-extension.json`, and ships the
 exact code Ghostex will run.
 
 Extensions can provide responsive web interfaces in one or more placements
-(`view`, `chat-bar`, `popup`, or `modal`) or run a command in a real Ghostex
-terminal pane. Web interfaces are backed by one of three server declarations:
+(`view`, `popup`, or `modal`), run a command in a real Ghostex terminal pane,
+draw native content in the sidebar (`kind: "sidebar"`), or add actions and
+small HTML slots to the chat (`kind: "script"`, see below). The old `chat-bar`
+placement was retired; chat box additions are script extensions now. Web interfaces are backed by one of three server declarations:
 Ghostex's built-in static file server (`server.static`), an extension-owned
 command server (`server.command`), or a fixed remote URL Ghostex opens directly
 in the view (`server.url`). A `server.url` must be absolute and use `https`
@@ -30,7 +32,7 @@ extensions/<extension-id>/
 - `schemas/ghostex-sidebar-panel.schema.json` is the panel document a sidebar
   extension sends; Ghostex draws it in the sidebar or a side panel.
 - `templates/` contains complete starting points for static web, command-server,
-  terminal-pane and sidebar extensions.
+  terminal-pane, sidebar and script extensions.
 - `tooling/new-extension.mjs` creates an extension from a template and sets its
   folder and manifest id together.
 - `tooling/validate.mjs` validates manifests (and a sidebar extension's panel
@@ -45,7 +47,33 @@ author-provided SVG files. Store screenshots (PNG, JPEG, GIF or WebP) belong in 
 catalog build publishes them as files of the store release; audited
 source belongs in `src/`; the self-contained runnable output belongs in
 `dist/`. A `server.url` extension ships no code, so it has neither `src/` nor
-`dist/` — only the manifest, icon, README, and changelog.
+`dist/` — only the manifest, icon, README, and changelog. A script extension has
+no build step: its `main` file (and anything it `require`s) is both the reviewed
+source and what Ghostex runs, so it has neither `src/` nor `dist/` either.
+
+## Script extensions
+
+A script extension (`"kind": "script"`) is JavaScript that gxserver runs in its
+own QuickJS engine, never in the app. It adds rows to the chat box's Extensions
+menu and small HTML slots above the chat box, and Ghostex draws both on the
+desktop and the phone (the web build shows actions only). The manifest's
+`contributes.actions` and `contributes.slots` are what Settings and the install
+card show before any code runs; `main` binds handlers to those ids through the
+built-in `ghostex` module, described in
+`templates/script-extension/ghostex.d.ts`. The code has no files, network or
+processes; it asks for what it needs with `composer.read`, `composer.write`,
+`ai.quick` and `chat.read`, and those permissions belong to script extensions
+only.
+
+Run a folder in place while you work on it with
+`ghostex extensions dev <folder>` (it reloads on save), and read its
+`console.log` output with `ghostex extensions logs <id>`. Examples:
+`extensions/prompt-enhancer` (an action) and `extensions/follow-ups` (a slot
+driven by the `reply.done` event).
+
+Script extensions are published only in `catalog-v4.json`, which a Ghostex with
+chat extensions reads first; the older catalogs leave them out, because every
+older Ghostex rejects a whole catalog over one kind it doesn't know.
 
 ## Community themes
 
@@ -102,8 +130,9 @@ the same id:
 node tooling/new-extension.mjs static my-extension
 ```
 
-The available templates are `static`, `command-server`, `terminal`, and
-`sidebar` (Ghostex 11.8 and newer). The
+The available templates are `static`, `command-server`, `terminal`,
+`sidebar` (Ghostex 11.8 and newer), and `script` (a Ghostex with chat
+extensions). The
 command refuses invalid ids and existing destination folders. After creation,
 replace the template metadata and implementation, then validate the manifest:
 

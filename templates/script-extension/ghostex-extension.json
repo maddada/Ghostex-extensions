@@ -1,0 +1,35 @@
+{
+  "$schema": "../../schemas/ghostex-extension.schema.json",
+  "name": "script-extension",
+  "title": "Script Extension",
+  "description": "A minimal script extension: one chat box action and one slot above the chat.",
+  "version": "0.1.0",
+  "author": "Your Name",
+  "icon": "icon.svg",
+  "categories": [
+    "Chat"
+  ],
+  "kind": "script",
+  "main": "index.js",
+  "permissions": [
+    "composer.read",
+    "composer.write"
+  ],
+  "contributes": {
+    "actions": [
+      {
+        "id": "uppercase",
+        "title": "Uppercase draft",
+        "icon": "case-upper",
+        "needsDraft": true
+      }
+    ],
+    "slots": [
+      {
+        "id": "hello",
+        "title": "Hello",
+        "height": 32
+      }
+    ]
+  }
+}
