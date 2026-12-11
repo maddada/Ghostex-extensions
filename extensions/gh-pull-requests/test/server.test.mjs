@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { MAX_REPOS, PANEL_ROUTES, buildPanel, carryOut, confirms, checksLabel, detailBlocks, fetchPrs, parseTarget, projectRepos, repoFromRemote, requiredChecks, rowFor, summarize, toPr, withRequired } from "../src/server.mjs";
+import { MAX_REPOS, approvalPlan, runKey, buildQuery, panelActions, rerunnable, PANEL_ROUTES, buildPanel, carryOut, confirms, checksLabel, detailBlocks, fetchPrs, parseTarget, projectRepos, repoFromRemote, requiredChecks, rowFor, summarize, toPr, withRequired } from "../src/server.mjs";
 
 test("every panel surface the manifest declares gets written", () => {
   const manifest = JSON.parse(readFileSync(new URL("../ghostex-extension.json", import.meta.url)));
@@ -22,8 +22,8 @@ function node(overrides = {}) {
     mergeStateStatus: "CLEAN",
     reviewDecision: null,
     headRefOid: HEAD,
-    repository: { nameWithOwner: "o/r" },
-    viewerLatestReview: null,
+    repository: { nameWithOwner: "o/r", viewerPermission: "WRITE" },
+    latestOpinionatedReviews: { nodes: [] },
     commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [run("ci", "SUCCESS")] } } } }] },
     ...overrides,
   };
@@ -123,7 +123,7 @@ test("rowFor offers merge only when unblocked and approve only when your review 
   assert.ok(!titles(toPr(node())).includes("Approve…"));
   assert.ok(!titles(toPr(node({ isDraft: true }))).includes("Merge (squash)…"));
   assert.ok(titles({ ...toPr(node()), requested: true }).includes("Approve…"));
-  assert.ok(!titles({ ...toPr(node({ viewerLatestReview: { state: "APPROVED", commit: { oid: HEAD } } })), requested: true }).includes("Approve…"));
+  assert.ok(!titles({ ...toPr(node({ latestOpinionatedReviews: { nodes: [{ viewerDidAuthor: true, state: "APPROVED", commit: { oid: HEAD } }] } })), requested: true }).includes("Approve…"));
 });
 
 test("buildPanel shows one titled block per project with PRs", () => {
@@ -163,12 +163,12 @@ test("a merge confirmation sits under its own PR, not at the top of the panel", 
   const a = toPr(node({ number: 1 }));
   const b = toPr(node({ number: 2 }));
   const groups = [{ repo: "o/r", title: "My App", prs: [a, b] }];
-  const pending = { kind: "merge", repo: "o/r", number: 2, head: HEAD };
+  const pending = { kind: "merge", repo: "o/r", number: 2, head: HEAD, ticket: "t1" };
   const blocks = buildPanel({ groups, loaded: true, open: "o/r#2", pending }).blocks;
   assert.deepEqual(blocks.map((block) => block.id), ["repo-0", "detail-checks", "detail-confirm", "actions"]);
   assert.match(blocks[2].title, /Squash-merge #2 into its base branch\?/);
   assert.deepEqual(blocks[2].items.map((button) => button.title), ["Squash-merge", "Cancel"]);
-  assert.deepEqual(blocks[2].items[0].action.extension, { name: "confirm", data: { kind: "merge", repo: "o/r", number: 2, head: HEAD } });
+  assert.deepEqual(blocks[2].items[0].action.extension, { name: "confirm", data: { kind: "merge", repo: "o/r", number: 2, head: HEAD, ticket: "t1" } });
   assert.equal(blocks[2].items[1].action.extension, "cancel");
   // Another PR's details never show this confirmation.
   const other = buildPanel({ groups, loaded: true, open: "o/r#1", pending }).blocks;
@@ -299,14 +299,17 @@ test("carryOut approves only PRs waiting on your review", async () => {
   await assert.rejects(carryOut(pending, REPOS, own.gh), /not waiting on your review/);
   assert.equal(own.calls.length, 0);
 
-  const done = fakeGh({ repo: [node({ viewerLatestReview: { state: "APPROVED", commit: { oid: HEAD } } })], review: [node()] });
+  const done = fakeGh({ repo: [node({ latestOpinionatedReviews: { nodes: [{ viewerDidAuthor: true, state: "APPROVED", commit: { oid: HEAD } }] } })], review: [node()] });
   await assert.rejects(carryOut(pending, REPOS, done.gh), /already approved/);
   assert.equal(done.calls.length, 0);
 });
 
 test("a Confirm tap acts only on the exact merge or approval waiting for you", () => {
-  const pending = { kind: "merge", repo: "o/r", number: 7, head: HEAD };
+  const pending = { kind: "merge", repo: "o/r", number: 7, head: HEAD, ticket: "t1" };
   assert.ok(confirms(pending, { ...pending }));
+  assert.ok(!confirms(pending, { ...pending, ticket: "t0" }));
+  assert.ok(!confirms(pending, { ...pending, ticket: undefined }));
+  assert.ok(!confirms({ ...pending, ticket: undefined }, { ...pending, ticket: undefined }));
   assert.ok(!confirms(null, { ...pending }));
   assert.ok(!confirms(pending, undefined));
   assert.ok(!confirms(pending, { ...pending, number: 8 }));
@@ -416,7 +419,7 @@ test("clipping a long title never splits an emoji in half", () => {
 });
 
 test("a PR asking for your review again after new commits offers Approve again", () => {
-  const stale = { ...toPr(node({ viewerLatestReview: { state: "APPROVED", commit: { oid: "b".repeat(40) } } })), requested: true };
+  const stale = { ...toPr(node({ latestOpinionatedReviews: { nodes: [{ viewerDidAuthor: true, state: "APPROVED", commit: { oid: "b".repeat(40) } }] } })), requested: true };
   assert.ok(rowFor(stale).menu.some((item) => item.title === "Approve…"));
 });
 
@@ -574,4 +577,411 @@ test("projectRepos looks up project remotes in parallel and still keeps the firs
 test("merge is offered only in the merge states GitHub calls mergeable", () => {
   for (const state of ["CLEAN", "HAS_HOOKS", "UNSTABLE"]) assert.equal(toPr(node({ mergeStateStatus: state })).blocker, null, state);
   for (const state of ["UNKNOWN", "DIRTY", "DRAFT", null]) assert.ok(toPr(node({ mergeStateStatus: state })).blocker, String(state));
+});
+
+// ---- Approve and re-run checks ------------------------------------------------------------
+// A PR blocked by a required check posted by a GitHub App (so no Actions run), where the run that
+// has to go again (a review workflow) had passed.
+const inRun = (id, workflow) => ({ checkSuite: { status: "COMPLETED", createdAt: new Date().toISOString(), workflowRun: { databaseId: id, workflow: { id: `W${id}`, name: workflow } } } });
+const FIXTURE_BLOCKED = () => [
+  run("Build & test", "SUCCESS", inRun(101, "CI")),
+  run("Secrets scan", "SUCCESS", inRun(101, "CI")),
+  run("SAST", "SUCCESS", inRun(102, "Security")),
+  run("Review bot (external)", "SUCCESS", inRun(104, "Code Review")),
+  run("Approval gate", "FAILURE"),
+];
+const withChecks = (nodes, extra = {}) => node({ mergeStateStatus: "BLOCKED", viewerDidAuthor: false, commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes } } } }] }, ...extra });
+const blockedPr = (extra) => withChecks(FIXTURE_BLOCKED(), extra);
+const titles = (pr) => rowFor(pr).menu.map((item) => item.title);
+const AR = { kind: "approve-rerun", repo: "o/r", number: 7, head: HEAD };
+const RR = { ...AR, kind: "rerun-all" };
+// A pending action as the panel saves it at tap time: the runs and workflows the confirmation names.
+const pin = (base, n) => {
+  const plan = approvalPlan(toPr(n));
+  return { ...base, runs: runKey(plan.runs), names: plan.names, fallback: plan.fallback };
+};
+const APPROVE_CALL = ["api", "--method", "POST", "repos/o/r/pulls/7/reviews", "-f", "event=APPROVE", "-f", `commit_id=${HEAD}`];
+const APPROVED = { latestOpinionatedReviews: { nodes: [{ viewerDidAuthor: true, state: "APPROVED", commit: { oid: HEAD } }] } };
+
+test("blocked by a check with no run, not approved yet: one button that approves and re-runs", async () => {
+  const pr = toPr(blockedPr());
+  assert.deepEqual(titles(pr).filter((t) => /pprove|Re-run/.test(t)), ["Approve and re-run checks…"]);
+  const { gh, calls } = fakeGh({ repo: [blockedPr()] });
+  assert.match(await carryOut(pin(AR, blockedPr()), REPOS, gh), /Approved o\/r#7 and re-running 1 workflow run/);
+  assert.deepEqual(calls, [APPROVE_CALL, ["run", "rerun", "104", "-R", "o/r"]]);
+});
+
+test("the confirm question says it approves and re-runs", () => {
+  const block = detailBlocks(toPr(blockedPr()), AR).find((b) => b.id === "detail-confirm");
+  assert.match(block.title, /Approve #7 and re-run/);
+  assert.equal(block.items[0].action.extension.data.kind, "approve-rerun");
+});
+
+test("already approved at this commit: Re-run checks, and no second approval", async () => {
+  const node23 = blockedPr(APPROVED);
+  assert.deepEqual(titles(toPr(node23)).filter((t) => /pprove|Re-run/.test(t)), ["Re-run checks"]);
+  const { gh, calls } = fakeGh({ repo: [node23] });
+  await carryOut(pin(RR, node23), REPOS, gh);
+  assert.deepEqual(calls, [["run", "rerun", "104", "-R", "o/r"]]);
+  const forged = fakeGh({ repo: [node23] });
+  await assert.rejects(carryOut(AR, REPOS, forged.gh), /already approved/);
+  assert.equal(forged.calls.length, 0);
+  // an approval of an older commit doesn't count
+  const old = blockedPr({ latestOpinionatedReviews: { nodes: [{ viewerDidAuthor: true, state: "APPROVED", commit: { oid: "c".repeat(40) } }] } });
+  assert.ok(titles(toPr(old)).includes("Approve and re-run checks…"));
+});
+
+test("your own PR, a draft, and an unknown author get neither button, and carryOut refuses", async () => {
+  for (const extra of [{ viewerDidAuthor: true }, { viewerDidAuthor: undefined }, { isDraft: true }]) {
+    const n = blockedPr(extra);
+    assert.ok(!titles(toPr(n)).some((t) => /Approve and re-run|Re-run checks/.test(t)), JSON.stringify(extra));
+    const { gh, calls } = fakeGh({ repo: [n] });
+    await assert.rejects(carryOut(AR, REPOS, gh));
+    await assert.rejects(carryOut(RR, REPOS, gh));
+    assert.equal(calls.length, 0);
+  }
+});
+
+test("a head that changed since the confirmation is refused before anything is approved", async () => {
+  const { gh, calls } = fakeGh({ repo: [blockedPr({ headRefOid: "b".repeat(40) })] });
+  await assert.rejects(carryOut(AR, REPOS, gh), /new commits/);
+  assert.equal(calls.length, 0);
+});
+
+test("when the approval fails nothing is re-run", async () => {
+  const { gh, calls } = fakeGh({ repo: [blockedPr()] });
+  const failing = async (args) => {
+    if (args[1] === "graphql") return gh(args);
+    calls.push(args);
+    if (args[0] === "api") throw new Error("approval refused");
+    return "";
+  };
+  await assert.rejects(carryOut(pin(AR, blockedPr()), REPOS, failing), /approval refused/);
+  assert.deepEqual(calls, [APPROVE_CALL]);
+});
+
+test("when the re-run fails after the approval, the message says the approval went through", async () => {
+  const { gh, calls } = fakeGh({ repo: [blockedPr()] });
+  const failing = async (args) => {
+    if (args[0] === "run") { calls.push(args); throw new Error("boom"); }
+    return gh(args);
+  };
+  await assert.rejects(carryOut(pin(AR, blockedPr()), REPOS, failing), (e) => /Approved o\/r#7, but .*re-run.*did not/i.test(e.message) && /approval went through/i.test(e.message) && /boom/.test(e.message));
+  assert.deepEqual(calls, [APPROVE_CALL, ["run", "rerun", "104", "-R", "o/r"]]);
+});
+
+test("no Actions runs to re-run: a blocked PR keeps plain Approve (requested or not), and Re-run checks needs a run", async () => {
+  const only = withChecks([run("Approval gate", "FAILURE")]);
+  const shown = (n, extra = {}) => titles({ ...toPr(n), ...extra }).filter((t) => /pprove|Re-run/.test(t));
+  assert.deepEqual(shown(only, { requested: true }), ["Approve…"]);
+  assert.deepEqual(shown(only), ["Approve…"]);
+  assert.deepEqual(shown(withChecks([run("Approval gate", "FAILURE")], APPROVED)), []);
+  const { gh, calls } = fakeGh({ repo: [only] });
+  await assert.rejects(carryOut(AR, REPOS, gh), /nothing to re-run/);
+  assert.equal(calls.length, 0);
+  // the plain approval itself works without a review request, and is refused when not blocked
+  const plain = fakeGh({ repo: [only] });
+  assert.equal(await carryOut({ ...AR, kind: "approve" }, REPOS, plain.gh), "Approved o/r#7.");
+  assert.deepEqual(plain.calls, [APPROVE_CALL]);
+  const clean = fakeGh({ repo: [node({ viewerDidAuthor: false })] });
+  await assert.rejects(carryOut({ ...AR, kind: "approve" }, REPOS, clean.gh), /not waiting on your review/);
+});
+
+test("review runs are picked by workflow or check name; else every completed run; in-progress runs are skipped", async () => {
+  const rerunsOf = async (checks) => {
+    const { gh, calls } = fakeGh({ repo: [withChecks(checks, APPROVED)] });
+    await carryOut(pin(RR, withChecks(checks, APPROVED)), REPOS, gh);
+    return calls.map((c) => c[2]);
+  };
+  // by workflow name, case-insensitive; two checks of one run re-run it once
+  assert.deepEqual(await rerunsOf([run("a", "SUCCESS", inRun(1, "Code REVIEW")), run("b", "SUCCESS", inRun(1, "Code REVIEW")), run("c", "SUCCESS", inRun(2, "CI")), run("x", "FAILURE")]), ["1"]);
+  // by check name
+  assert.deepEqual(await rerunsOf([run("ai review", "SUCCESS", inRun(1, "CI")), run("c", "SUCCESS", inRun(2, "Other")), run("x", "FAILURE")]), ["1"]);
+  // none match: all completed, the running one skipped
+  assert.deepEqual(await rerunsOf([run("a", "SUCCESS", inRun(1, "CI")), run("b", "FAILURE", inRun(2, "Sec")), { __typename: "CheckRun", name: "c", status: "IN_PROGRESS", ...inRun(3, "Slow") }, run("x", "FAILURE")]), ["1", "2"]);
+  // a run with one check still going is in progress as a whole
+  assert.deepEqual(await rerunsOf([run("a", "SUCCESS", inRun(1, "CI")), { __typename: "CheckRun", name: "b", status: "QUEUED", ...inRun(1, "CI") }, run("d", "SUCCESS", inRun(2, "Sec")), run("x", "FAILURE")]), ["2"]);
+  // the review run is still going: don't fall back to the others
+  const going = withChecks([{ __typename: "CheckRun", name: "r", status: "IN_PROGRESS", ...inRun(1, "Review") }, run("c", "SUCCESS", inRun(2, "CI")), run("x", "FAILURE")], APPROVED);
+  assert.ok(!titles(toPr(going)).includes("Re-run checks"));
+  const none = fakeGh({ repo: [going] });
+  await assert.rejects(carryOut(RR, REPOS, none.gh));
+  assert.equal(none.calls.length, 0);
+});
+
+test("forged actions: unblocked PR, unknown kind, mismatched confirm", async () => {
+  const clean = fakeGh({ repo: [node({ viewerDidAuthor: false })] });
+  await assert.rejects(carryOut(AR, REPOS, clean.gh), /not blocked/);
+  await assert.rejects(carryOut(RR, REPOS, clean.gh));
+  const other = fakeGh({ repo: [blockedPr()] });
+  await assert.rejects(carryOut({ ...AR, kind: "approve-rerun-now" }, REPOS, other.gh), /Unknown action/);
+  assert.equal(clean.calls.length + other.calls.length, 0);
+  assert.equal(confirms(AR, { ...AR, kind: "approve" }), false);
+  assert.equal(confirms(AR, { ...AR, kind: "rerun-all" }), false);
+  assert.equal(confirms({ ...AR, ticket: "t1" }, { ...AR, ticket: "t1" }), true);
+  // failing on a check with no run is not enough without BLOCKED (an optional check on a mergeable PR)
+  for (const state of ["CLEAN", "UNSTABLE", "UNKNOWN"]) {
+    const n = blockedPr({ mergeStateStatus: state });
+    assert.ok(!titles(toPr(n)).some((t) => /pprove|Re-run checks/.test(t)), state);
+    await assert.rejects(carryOut(AR, REPOS, fakeGh({ repo: [n] }).gh));
+  }
+});
+
+test("blocked with nothing failing or missing: plain Approve only, never approve-and-re-run", async () => {
+  const green = withChecks([run("ci", "SUCCESS", inRun(1, "CI"))]);
+  assert.deepEqual(titles(toPr(green)).filter((t) => /pprove|Re-run/.test(t)), ["Approve…"]);
+  const { gh, calls } = fakeGh({ repo: [green] });
+  await assert.rejects(carryOut(AR, REPOS, gh));
+  assert.equal(calls.length, 0);
+  // already approved: no Re-run checks either
+  assert.deepEqual(titles(toPr(withChecks([run("ci", "SUCCESS", inRun(1, "CI"))], APPROVED))).filter((t) => /pprove|Re-run/.test(t)), []);
+});
+
+test("a missing required check counts: from rulesets or from classic branch protection", async () => {
+  const green = (extra) => withChecks([run("ci", "SUCCESS", inRun(1, "CI"))], extra);
+  // classic protection arrives with the PR query itself
+  const classic = green({ baseRefName: "main", baseRef: { branchProtectionRule: { requiredStatusCheckContexts: ["Approval gate"] } } });
+  const { gh } = fakeGh({ repo: [classic] });
+  const got = (await fetchPrs(REPOS, gh)).groups[0].prs[0];
+  assert.ok(got.list.some((c) => c.expected && c.name === "Approval gate"));
+  assert.deepEqual(titles(got).filter((t) => /pprove|Re-run/.test(t)), ["Approve and re-run checks…"]);
+});
+
+test("a viewer without write access gets no approve-and-re-run or Re-run checks", async () => {
+  const read = blockedPr({ repository: { nameWithOwner: "o/r", viewerPermission: "READ" } });
+  assert.ok(!titles(toPr(read)).some((t) => /and re-run|Re-run checks/.test(t)));
+  const { gh, calls } = fakeGh({ repo: [read] });
+  await assert.rejects(carryOut(AR, REPOS, gh), /write access/);
+  assert.equal(calls.length, 0);
+  for (const level of ["WRITE", "MAINTAIN", "ADMIN"]) {
+    assert.ok(titles(toPr(blockedPr({ repository: { nameWithOwner: "o/r", viewerPermission: level } }))).includes("Approve and re-run checks…"), level);
+  }
+});
+
+test('"preview" is not a review; a workflow name with "review" is', () => {
+  const picked = (checks) => rerunnable(toPr(withChecks([...checks, run("x", "FAILURE")]))).runs;
+  assert.deepEqual(picked([run("a", "SUCCESS", inRun(1, "Deploy Preview")), run("b", "SUCCESS", inRun(2, "CI"))]), [1, 2]);
+  assert.deepEqual(picked([run("a", "SUCCESS", inRun(1, "Deploy Preview")), run("b", "SUCCESS", inRun(2, "Code Review"))]), [2]);
+  assert.deepEqual(picked([run("a", "SUCCESS", inRun(1, "Deploy Preview")), run("Review bot", "SUCCESS", inRun(2, "CI"))]), [2]);
+});
+
+test("a comment after your approval doesn't hide the approval; an older commit's approval doesn't count", () => {
+  // latestOpinionatedReviews holds only approvals and change requests, and only yours is read
+  const theirs = { viewerDidAuthor: false, state: "APPROVED", commit: { oid: HEAD } };
+  assert.equal(toPr(blockedPr({ latestOpinionatedReviews: { nodes: [theirs] } })).myReview, null);
+  assert.equal(toPr(blockedPr(APPROVED)).myReview, "APPROVED");
+  assert.equal(toPr(blockedPr({ latestOpinionatedReviews: { nodes: [theirs, ...APPROVED.latestOpinionatedReviews.nodes] } })).myReview, "APPROVED");
+});
+
+test("runs that can't be re-run safely are left out: old, unfinished suite, checks past page one, no review run", () => {
+  const old = (id, name) => ({ checkSuite: { status: "COMPLETED", createdAt: "2020-01-01T00:00:00Z", workflowRun: { databaseId: id, workflow: { id: `W${id}`, name } } } });
+  const open = (id, name) => ({ checkSuite: { status: "IN_PROGRESS", createdAt: new Date().toISOString(), workflowRun: { databaseId: id, workflow: { id: `W${id}`, name } } } });
+  const picked = (checks, extra) => rerunnable(toPr(withChecks([...checks, run("x", "FAILURE")], extra))).runs;
+  assert.deepEqual(picked([run("a", "SUCCESS", old(1, "CI")), run("b", "SUCCESS", inRun(2, "Sec"))]), [2]);
+  assert.deepEqual(picked([run("a", "SUCCESS", open(1, "CI")), run("b", "SUCCESS", inRun(2, "Sec"))]), [2]);
+  // a review run may hide past the first 100 checks: no "everything" fallback then
+  const more = { commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage: true }, nodes: [run("a", "SUCCESS", inRun(1, "CI")), run("x", "FAILURE")] } } } }] } };
+  assert.deepEqual(rerunnable(toPr(node({ ...more, mergeStateStatus: "BLOCKED", viewerDidAuthor: false }))).runs, []);
+});
+
+test("the confirm names the workflows and says when it falls back to every run", () => {
+  const text = (n, pending) => detailBlocks(toPr(n), pin(pending, n)).find((b) => b.id === "detail-confirm-runs").text;
+  assert.match(text(blockedPr(), AR), /Code Review/);
+  assert.doesNotMatch(text(blockedPr(), AR), /every completed/);
+  const fallback = withChecks([run("a", "SUCCESS", inRun(1, "CI")), run("b", "SUCCESS", inRun(2, "Security")), run("x", "FAILURE")], APPROVED);
+  assert.match(text(fallback, RR), /every completed workflow run.*CI, Security/);
+  assert.equal(detailBlocks(toPr(fallback), pin(RR, fallback)).find((b) => b.id === "detail-confirm").items[0].title, "Re-run");
+});
+
+test("one of several re-runs failing says how many went", async () => {
+  const n = withChecks([run("a", "SUCCESS", inRun(1, "Review A")), run("b", "SUCCESS", inRun(2, "Review B")), run("x", "FAILURE")]);
+  const { gh } = fakeGh({ repo: [n] });
+  const ran = [];
+  const flaky = async (args) => { if (args[0] === "run") { ran.push(args[2]); if (args[2] === "1") throw new Error("nope"); } return gh(args); };
+  await assert.rejects(carryOut(pin(AR, n), REPOS, flaky), /Approved o\/r#7, but 1 of 2 workflow runs did not re-run \(1 did\).*approval went through/s);
+  // it kept going after the first failure: both runs were tried
+  assert.deepEqual(ran, ["1", "2"]);
+});
+
+test("a confirmed run list that changed before the tap is refused after nothing was approved", async () => {
+  const { gh, calls } = fakeGh({ repo: [blockedPr()] });
+  await assert.rejects(carryOut({ ...AR, runs: "999" }, REPOS, gh), /changed since you chose/);
+  assert.equal(calls.length, 0);
+});
+
+// The panel taps themselves: an approval needs a confirm, a mismatched confirm does nothing,
+// "Re-run checks" asks only when it would fall back to every run.
+async function driven(n) {
+  const { gh, calls } = fakeGh({ repo: [n] });
+  const state = { ...(await fetchPrs(REPOS, gh)), loaded: true, pending: null, open: null, repos: REPOS, notice: null };
+  const published = [];
+  const { onAction } = panelActions(state, {
+    publish: async () => published.push(JSON.stringify(buildPanel(state))),
+    refresh: async () => {},
+    carry: (pending) => carryOut(pending, REPOS, gh),
+  });
+  return { onAction, calls, state, published };
+}
+const TARGET = { repo: "o/r", number: 7, head: HEAD };
+
+test("tapping Approve and re-run checks only asks; Confirm approves and re-runs; a wrong Confirm does nothing", async () => {
+  const d = await driven(blockedPr());
+  await d.onAction({ name: "approve-rerun", data: TARGET });
+  assert.equal(d.calls.length, 0);
+  assert.equal(d.state.pending.kind, "approve-rerun");
+  await d.onAction({ name: "confirm", data: { ...TARGET, kind: "approve", ticket: d.state.pending?.ticket } });
+  assert.equal(d.calls.length, 0);
+  await d.onAction({ name: "approve-rerun", data: TARGET });
+  await d.onAction({ name: "confirm", data: { ...TARGET, kind: "approve-rerun", head: "b".repeat(40), ticket: d.state.pending?.ticket } });
+  assert.equal(d.calls.length, 0);
+  await d.onAction({ name: "approve-rerun", data: TARGET });
+  await d.onAction({ name: "confirm", data: { ...TARGET, kind: "approve-rerun", ticket: d.state.pending?.ticket } });
+  assert.deepEqual(d.calls, [APPROVE_CALL, ["run", "rerun", "104", "-R", "o/r"]]);
+});
+
+test("Re-run checks runs straight away for a review run, and asks first for the every-run fallback", async () => {
+  const review = await driven(blockedPr(APPROVED));
+  await review.onAction({ name: "rerun-all", data: TARGET });
+  assert.deepEqual(review.calls, [["run", "rerun", "104", "-R", "o/r"]]);
+
+  const all = await driven(withChecks([run("a", "SUCCESS", inRun(1, "CI")), run("x", "FAILURE")], APPROVED));
+  await all.onAction({ name: "rerun-all", data: TARGET });
+  assert.equal(all.calls.length, 0);
+  assert.equal(all.state.pending.kind, "rerun-all");
+  await all.onAction({ name: "confirm", data: { ...TARGET, kind: "rerun-all", ticket: all.state.pending?.ticket } });
+  assert.deepEqual(all.calls, [["run", "rerun", "1", "-R", "o/r"]]);
+});
+
+test("the query asks GitHub for the fields the buttons depend on", () => {
+  const q = buildQuery(REPOS);
+  for (const field of ["viewerDidAuthor", "viewerPermission", "latestOpinionatedReviews", "requiredStatusCheckContexts", "workflow { id name }", "status workflowRun"]) {
+    assert.ok(q.includes(field), field);
+  }
+});
+
+test("a PR that asks for your review gets one approve button, not two", () => {
+  const both = { ...toPr(blockedPr()), requested: true };
+  assert.equal(titles(both).filter((t) => /^Approve/.test(t)).length, 1);
+  assert.ok(titles(both).includes("Approve and re-run checks…"));
+});
+
+// ---- Second review: fail closed, long confirms, and the rules the first tests missed ------------
+
+test("A: a confirmed action with no saved run list, or a different one, approves and re-runs nothing", async () => {
+  const n = blockedPr();
+  for (const bad of [AR, { ...AR, runs: "999" }, { ...AR, runs: "" }]) {
+    const { gh, calls } = fakeGh({ repo: [n] });
+    await assert.rejects(carryOut(bad, REPOS, gh), /changed since you chose it, so nothing was approved or re-run/);
+    assert.equal(calls.length, 0);
+  }
+  // the fallback (every run) re-run needs its saved list too; a review run alone may go without one
+  const all = withChecks([run("a", "SUCCESS", inRun(1, "CI")), run("x", "FAILURE")], APPROVED);
+  const fb = fakeGh({ repo: [all] });
+  await assert.rejects(carryOut(RR, REPOS, fb.gh), /changed since/);
+  assert.equal(fb.calls.length, 0);
+  const review = fakeGh({ repo: [blockedPr(APPROVED)] });
+  await carryOut(RR, REPOS, review.gh);
+  assert.deepEqual(review.calls, [["run", "rerun", "104", "-R", "o/r"]]);
+  // a pinned list the PR has since lost (a refresh moved the runs) is refused too
+  const moved = fakeGh({ repo: [withChecks([run("a", "SUCCESS", inRun(1, "Review")), run("x", "FAILURE")])] });
+  await assert.rejects(carryOut({ ...AR, runs: "1,2" }, REPOS, moved.gh), /changed since/);
+  assert.equal(moved.calls.length, 0);
+});
+
+test("A: the same runs in another order still match", async () => {
+  const n = withChecks([run("a", "SUCCESS", inRun(10, "Review A")), run("b", "SUCCESS", inRun(9, "Review B")), run("x", "FAILURE")]);
+  assert.equal(runKey([10, 9]), runKey([9, 10]));
+  const { gh, calls } = fakeGh({ repo: [n] });
+  await carryOut({ ...AR, runs: "10,9" }, REPOS, gh).catch(() => {});
+  assert.equal(calls.length, 0, "a list in the wrong order is refused, as the panel always saves it sorted");
+  await carryOut({ ...AR, runs: "9,10" }, REPOS, gh);
+  assert.equal(calls.length, 3);
+});
+
+test("A: a stale or forged tap asks nothing; the confirm text is the saved one", async () => {
+  const d = await driven(blockedPr());
+  await d.onAction({ name: "rerun-all", data: TARGET }); // not approved yet: Re-run checks isn't for this PR
+  assert.equal(d.state.pending, null);
+  assert.match(d.state.notice, /changed/);
+  await d.onAction({ name: "confirm", data: { ...TARGET, kind: "rerun-all", ticket: d.state.pending?.ticket } });
+  assert.equal(d.calls.length, 0);
+  const plain = await driven(withChecks([run("ci", "SUCCESS", inRun(1, "CI"))]));
+  await plain.onAction({ name: "approve-rerun", data: TARGET });
+  assert.equal(plain.state.pending, null);
+  assert.match(plain.state.notice, /changed/);
+  assert.equal(plain.calls.length, 0);
+  // the confirmation names the workflows saved at tap time, not whatever a refresh found since
+  const saved = { ...AR, runs: "104", names: ["Code Review"], fallback: false };
+  const other = withChecks([run("a", "SUCCESS", inRun(5, "Something Else")), run("x", "FAILURE")]);
+  assert.match(detailBlocks(toPr(other), saved).find((b) => b.id === "detail-confirm-runs").text, /Code Review/);
+});
+
+test("B: many long workflow names still give a panel Ghostex accepts, with Confirm in it", () => {
+  const names = Array.from({ length: 12 }, (_, i) => `Workflow number ${i} with a long review name`);
+  const checks = [...names.map((w, i) => run(`c${i}`, "SUCCESS", inRun(200 + i, w))), run("x", "FAILURE")];
+  const n = withChecks(checks);
+  const pending = pin(AR, n);
+  const blocks = detailBlocks(toPr(n), pending);
+  for (const b of blocks) if (b.type === "buttons") assert.ok([...(b.title ?? "")].length <= 200, b.id);
+  assert.match(blocks.find((b) => b.id === "detail-confirm-runs").text, /Workflow number 11/);
+  assert.ok(blocks.find((b) => b.id === "detail-confirm").items.some((i) => i.title === "Approve and re-run"));
+});
+
+test("C: viewerDidAuthor is asked for in the PR query and in the reviews, each on its own", () => {
+  const q = buildQuery(REPOS);
+  assert.ok(/number title url isDraft viewerDidAuthor/.test(q), "the PR's own viewerDidAuthor");
+  assert.ok(/latestOpinionatedReviews\(first: 100\) \{ nodes \{ viewerDidAuthor/.test(q), "the reviews' viewerDidAuthor");
+});
+
+test("C: only WRITE, MAINTAIN and ADMIN may approve and re-run; TRIAGE may not", () => {
+  for (const level of ["TRIAGE", "READ", undefined, null]) {
+    const n = blockedPr({ repository: { nameWithOwner: "o/r", viewerPermission: level } });
+    assert.ok(!titles(toPr(n)).some((t) => /and re-run|Re-run checks/.test(t)), String(level));
+  }
+});
+
+test("C: merge and plain Approve ask first; a tap alone changes nothing on GitHub", async () => {
+  const mergeable = node({ viewerDidAuthor: false });
+  const m = await driven(mergeable);
+  await m.onAction({ name: "merge", data: TARGET });
+  assert.equal(m.calls.length, 0);
+  assert.equal(m.state.pending.kind, "merge");
+  await m.onAction({ name: "confirm", data: { ...TARGET, kind: "approve", ticket: m.state.pending?.ticket } });
+  assert.equal(m.calls.length, 0);
+  await m.onAction({ name: "merge", data: TARGET });
+  await m.onAction({ name: "confirm", data: { ...TARGET, kind: "merge", ticket: m.state.pending?.ticket } });
+  assert.equal(m.calls.length, 1);
+  const a = await driven(withChecks([run("Approval gate", "FAILURE")]));
+  await a.onAction({ name: "approve", data: TARGET });
+  assert.equal(a.calls.length, 0);
+  assert.equal(a.state.pending.kind, "approve");
+  await a.onAction({ name: "confirm", data: { ...TARGET, kind: "merge", ticket: a.state.pending?.ticket } });
+  assert.equal(a.calls.length, 0);
+  await a.onAction({ name: "approve", data: TARGET });
+  await a.onAction({ name: "confirm", data: { ...TARGET, kind: "approve", ticket: a.state.pending?.ticket } });
+  assert.deepEqual(a.calls, [APPROVE_CALL]);
+});
+
+test("a plain Approve whose PR changed before Confirm says so, not that nobody asked for your review", async () => {
+  const { gh, calls } = fakeGh({ repo: [withChecks([run("ci", "SUCCESS", inRun(1, "CI"))], { mergeStateStatus: "CLEAN" })] });
+  await assert.rejects(carryOut({ ...AR, kind: "approve" }, REPOS, gh), /changed since you chose it/);
+  assert.equal(calls.length, 0);
+});
+
+test("an older Confirm can't approve the ask that replaced it, even for the same PR, commit and action", async () => {
+  const d = await driven(blockedPr());
+  await d.onAction({ name: "approve-rerun", data: TARGET });
+  const first = d.state.pending.ticket;
+  await d.onAction({ name: "approve-rerun", data: TARGET }); // asked again, e.g. from the other surface
+  assert.notEqual(d.state.pending.ticket, first);
+  await d.onAction({ name: "confirm", data: { ...TARGET, kind: "approve-rerun", ticket: first } });
+  assert.equal(d.calls.length, 0);
+  assert.equal(d.state.pending, null);
+  assert.match(d.state.notice, /out of date/);
+  // the panel's own Confirm button carries the current ask's ticket
+  await d.onAction({ name: "approve-rerun", data: TARGET });
+  const confirm = buildPanel(d.state).blocks.find((b) => b.id === "detail-confirm").items[0].action.extension;
+  assert.equal(confirm.data.ticket, d.state.pending.ticket);
+  await d.onAction(confirm);
+  assert.deepEqual(d.calls, [APPROVE_CALL, ["run", "rerun", "104", "-R", "o/r"]]);
 });
