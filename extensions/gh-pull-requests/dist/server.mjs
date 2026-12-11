@@ -4,6 +4,7 @@
 // CLI (`gh`) and its existing login; this process never sees or stores a token. Ghostex starts it
 // with GHOSTEX_API_URL and GHOSTEX_API_TOKEN, which reach this extension's own API and nothing else.
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -524,7 +525,7 @@ function confirmBlocks(pr, pending) {
         title: verb,
         icon: merge ? "git-merge" : "check",
         style: "primary",
-        action: { extension: { name: "confirm", data: { kind: pending.kind, repo: pr.repo, number: pr.number, head: pending.head } } },
+        action: { extension: { name: "confirm", data: { kind: pending.kind, repo: pr.repo, number: pr.number, head: pending.head, ticket: pending.ticket } } },
       },
       { title: "Cancel", icon: "x", action: { extension: "cancel" } },
     ],
@@ -662,13 +663,16 @@ export function parseTarget(data) {
 
 /**
  * Whether a Confirm tap is for the merge or approval waiting for you. The panel may be stale, or
- * open on two surfaces, so a Confirm must name the same PR, commit and action as `pending`.
+ * open on two surfaces, so a Confirm must name the same PR, commit and action as `pending`, and
+ * carry its ticket: a fresh one per confirmation, so a Confirm shown for an earlier ask (which may
+ * have named other workflow runs) can never approve the one that replaced it.
  */
 export function confirms(pending, data) {
   const target = parseTarget(data);
   return Boolean(
     pending && target && data.kind === pending.kind &&
-      target.repo === pending.repo && target.number === pending.number && target.head === pending.head,
+      target.repo === pending.repo && target.number === pending.number && target.head === pending.head &&
+      typeof pending.ticket === "string" && data.ticket === pending.ticket,
   );
 }
 
@@ -813,7 +817,8 @@ export function panelActions(state, { publish, refresh, inflight = () => null, c
         state.notice = "That pull request changed, so nothing was asked. Look at it again.";
         return publish();
       }
-      state.pending = { kind: name, ...target, ...(rerun && { runs: runKey(plan.runs), names: plan.names, fallback: plan.fallback }) };
+      // A fresh ticket per ask: only the Confirm button shown for this ask carries it.
+      state.pending = { kind: name, ...target, ticket: randomUUID(), ...(rerun && { runs: runKey(plan.runs), names: plan.names, fallback: plan.fallback }) };
       // Open the PR, so the confirmation shows under it (a right-click menu tap may not have).
       state.open = keyOf(target);
       pendingTimer = setTimeout(() => {

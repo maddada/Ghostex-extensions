@@ -163,12 +163,12 @@ test("a merge confirmation sits under its own PR, not at the top of the panel", 
   const a = toPr(node({ number: 1 }));
   const b = toPr(node({ number: 2 }));
   const groups = [{ repo: "o/r", title: "My App", prs: [a, b] }];
-  const pending = { kind: "merge", repo: "o/r", number: 2, head: HEAD };
+  const pending = { kind: "merge", repo: "o/r", number: 2, head: HEAD, ticket: "t1" };
   const blocks = buildPanel({ groups, loaded: true, open: "o/r#2", pending }).blocks;
   assert.deepEqual(blocks.map((block) => block.id), ["repo-0", "detail-checks", "detail-confirm", "actions"]);
   assert.match(blocks[2].title, /Squash-merge #2 into its base branch\?/);
   assert.deepEqual(blocks[2].items.map((button) => button.title), ["Squash-merge", "Cancel"]);
-  assert.deepEqual(blocks[2].items[0].action.extension, { name: "confirm", data: { kind: "merge", repo: "o/r", number: 2, head: HEAD } });
+  assert.deepEqual(blocks[2].items[0].action.extension, { name: "confirm", data: { kind: "merge", repo: "o/r", number: 2, head: HEAD, ticket: "t1" } });
   assert.equal(blocks[2].items[1].action.extension, "cancel");
   // Another PR's details never show this confirmation.
   const other = buildPanel({ groups, loaded: true, open: "o/r#1", pending }).blocks;
@@ -305,8 +305,11 @@ test("carryOut approves only PRs waiting on your review", async () => {
 });
 
 test("a Confirm tap acts only on the exact merge or approval waiting for you", () => {
-  const pending = { kind: "merge", repo: "o/r", number: 7, head: HEAD };
+  const pending = { kind: "merge", repo: "o/r", number: 7, head: HEAD, ticket: "t1" };
   assert.ok(confirms(pending, { ...pending }));
+  assert.ok(!confirms(pending, { ...pending, ticket: "t0" }));
+  assert.ok(!confirms(pending, { ...pending, ticket: undefined }));
+  assert.ok(!confirms({ ...pending, ticket: undefined }, { ...pending, ticket: undefined }));
   assert.ok(!confirms(null, { ...pending }));
   assert.ok(!confirms(pending, undefined));
   assert.ok(!confirms(pending, { ...pending, number: 8 }));
@@ -715,7 +718,7 @@ test("forged actions: unblocked PR, unknown kind, mismatched confirm", async () 
   assert.equal(clean.calls.length + other.calls.length, 0);
   assert.equal(confirms(AR, { ...AR, kind: "approve" }), false);
   assert.equal(confirms(AR, { ...AR, kind: "rerun-all" }), false);
-  assert.equal(confirms(AR, AR), true);
+  assert.equal(confirms({ ...AR, ticket: "t1" }, { ...AR, ticket: "t1" }), true);
   // failing on a check with no run is not enough without BLOCKED (an optional check on a mergeable PR)
   for (const state of ["CLEAN", "UNSTABLE", "UNKNOWN"]) {
     const n = blockedPr({ mergeStateStatus: state });
@@ -826,13 +829,13 @@ test("tapping Approve and re-run checks only asks; Confirm approves and re-runs;
   await d.onAction({ name: "approve-rerun", data: TARGET });
   assert.equal(d.calls.length, 0);
   assert.equal(d.state.pending.kind, "approve-rerun");
-  await d.onAction({ name: "confirm", data: { ...TARGET, kind: "approve" } });
+  await d.onAction({ name: "confirm", data: { ...TARGET, kind: "approve", ticket: d.state.pending?.ticket } });
   assert.equal(d.calls.length, 0);
   await d.onAction({ name: "approve-rerun", data: TARGET });
-  await d.onAction({ name: "confirm", data: { ...TARGET, kind: "approve-rerun", head: "b".repeat(40) } });
+  await d.onAction({ name: "confirm", data: { ...TARGET, kind: "approve-rerun", head: "b".repeat(40), ticket: d.state.pending?.ticket } });
   assert.equal(d.calls.length, 0);
   await d.onAction({ name: "approve-rerun", data: TARGET });
-  await d.onAction({ name: "confirm", data: { ...TARGET, kind: "approve-rerun" } });
+  await d.onAction({ name: "confirm", data: { ...TARGET, kind: "approve-rerun", ticket: d.state.pending?.ticket } });
   assert.deepEqual(d.calls, [APPROVE_CALL, ["run", "rerun", "104", "-R", "o/r"]]);
 });
 
@@ -845,7 +848,7 @@ test("Re-run checks runs straight away for a review run, and asks first for the 
   await all.onAction({ name: "rerun-all", data: TARGET });
   assert.equal(all.calls.length, 0);
   assert.equal(all.state.pending.kind, "rerun-all");
-  await all.onAction({ name: "confirm", data: { ...TARGET, kind: "rerun-all" } });
+  await all.onAction({ name: "confirm", data: { ...TARGET, kind: "rerun-all", ticket: all.state.pending?.ticket } });
   assert.deepEqual(all.calls, [["run", "rerun", "1", "-R", "o/r"]]);
 });
 
@@ -900,7 +903,7 @@ test("A: a stale or forged tap asks nothing; the confirm text is the saved one",
   await d.onAction({ name: "rerun-all", data: TARGET }); // not approved yet: Re-run checks isn't for this PR
   assert.equal(d.state.pending, null);
   assert.match(d.state.notice, /changed/);
-  await d.onAction({ name: "confirm", data: { ...TARGET, kind: "rerun-all" } });
+  await d.onAction({ name: "confirm", data: { ...TARGET, kind: "rerun-all", ticket: d.state.pending?.ticket } });
   assert.equal(d.calls.length, 0);
   const plain = await driven(withChecks([run("ci", "SUCCESS", inRun(1, "CI"))]));
   await plain.onAction({ name: "approve-rerun", data: TARGET });
@@ -943,19 +946,19 @@ test("C: merge and plain Approve ask first; a tap alone changes nothing on GitHu
   await m.onAction({ name: "merge", data: TARGET });
   assert.equal(m.calls.length, 0);
   assert.equal(m.state.pending.kind, "merge");
-  await m.onAction({ name: "confirm", data: { ...TARGET, kind: "approve" } });
+  await m.onAction({ name: "confirm", data: { ...TARGET, kind: "approve", ticket: m.state.pending?.ticket } });
   assert.equal(m.calls.length, 0);
   await m.onAction({ name: "merge", data: TARGET });
-  await m.onAction({ name: "confirm", data: { ...TARGET, kind: "merge" } });
+  await m.onAction({ name: "confirm", data: { ...TARGET, kind: "merge", ticket: m.state.pending?.ticket } });
   assert.equal(m.calls.length, 1);
   const a = await driven(withChecks([run("Approval gate", "FAILURE")]));
   await a.onAction({ name: "approve", data: TARGET });
   assert.equal(a.calls.length, 0);
   assert.equal(a.state.pending.kind, "approve");
-  await a.onAction({ name: "confirm", data: { ...TARGET, kind: "merge" } });
+  await a.onAction({ name: "confirm", data: { ...TARGET, kind: "merge", ticket: a.state.pending?.ticket } });
   assert.equal(a.calls.length, 0);
   await a.onAction({ name: "approve", data: TARGET });
-  await a.onAction({ name: "confirm", data: { ...TARGET, kind: "approve" } });
+  await a.onAction({ name: "confirm", data: { ...TARGET, kind: "approve", ticket: a.state.pending?.ticket } });
   assert.deepEqual(a.calls, [APPROVE_CALL]);
 });
 
@@ -963,4 +966,22 @@ test("a plain Approve whose PR changed before Confirm says so, not that nobody a
   const { gh, calls } = fakeGh({ repo: [withChecks([run("ci", "SUCCESS", inRun(1, "CI"))], { mergeStateStatus: "CLEAN" })] });
   await assert.rejects(carryOut({ ...AR, kind: "approve" }, REPOS, gh), /changed since you chose it/);
   assert.equal(calls.length, 0);
+});
+
+test("an older Confirm can't approve the ask that replaced it, even for the same PR, commit and action", async () => {
+  const d = await driven(blockedPr());
+  await d.onAction({ name: "approve-rerun", data: TARGET });
+  const first = d.state.pending.ticket;
+  await d.onAction({ name: "approve-rerun", data: TARGET }); // asked again, e.g. from the other surface
+  assert.notEqual(d.state.pending.ticket, first);
+  await d.onAction({ name: "confirm", data: { ...TARGET, kind: "approve-rerun", ticket: first } });
+  assert.equal(d.calls.length, 0);
+  assert.equal(d.state.pending, null);
+  assert.match(d.state.notice, /out of date/);
+  // the panel's own Confirm button carries the current ask's ticket
+  await d.onAction({ name: "approve-rerun", data: TARGET });
+  const confirm = buildPanel(d.state).blocks.find((b) => b.id === "detail-confirm").items[0].action.extension;
+  assert.equal(confirm.data.ticket, d.state.pending.ticket);
+  await d.onAction(confirm);
+  assert.deepEqual(d.calls, [APPROVE_CALL, ["run", "rerun", "104", "-R", "o/r"]]);
 });
