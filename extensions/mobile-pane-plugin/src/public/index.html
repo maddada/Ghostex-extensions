@@ -17,13 +17,17 @@
   };
 </script>
 <style>
-  :root { --bg: #f4f4f5; --fg: #18181b; --muted: #71717a; --bar: #ffffff; --line: #e4e4e7; --bad: #b91c1c; --focus: #2563eb; --good: #16a34a; }
-  @media (prefers-color-scheme: dark) { :root { --bg: #0e0e10; --fg: #f4f4f5; --muted: #a1a1aa; --bar: #18181b; --line: #27272a; --bad: #f87171; --focus: #60a5fa; --good: #4ade80; } }
+  /* Web extension views get no Ghostex theme (only script slots get ghostex.theme) and sit on an
+     opaque host surface, so dark surfaces are solid colors measured from the Ghostex window's
+     current dark slate theme (work area sampled next to this view); they do not follow host theme
+     changes. Light keeps the translucent prefers-color-scheme fallback below. */
+  :root { color-scheme: light dark; --bg: #f4f4f5; --fg: #18181b; --muted: #71717a; --bar: #ffffff; --line: #e4e4e7; --bad: #b91c1c; --focus: #2563eb; --good: #16a34a; --glass: color-mix(in srgb, var(--bar) 62%, transparent); --glass-strong: color-mix(in srgb, var(--bar) 84%, transparent); --field: color-mix(in srgb, var(--bg) 62%, transparent); }
+  @media (prefers-color-scheme: dark) { :root { --bg: #1e2531; --fg: #f4f4f5; --muted: #a2b1c5; --bar: #1e2734; --line: #2c3441; --bad: #f87171; --focus: #60a5fa; --good: #4ade80; --glass: var(--bar); --field: color-mix(in srgb, var(--fg) 8%, var(--bar)); } }
   * { box-sizing: border-box; }
-  html, body { height: 100%; margin: 0; }
-  body { display: flex; flex-direction: column; background: var(--bg); color: var(--fg); font: 13px/1.4 system-ui, sans-serif; }
-  header { display: flex; flex-wrap: nowrap; gap: 6px; align-items: center; padding: 6px 8px; background: var(--bar); border-bottom: 1px solid var(--line); container-type: inline-size; }
-  select, button { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
+  html, body { height: 100%; margin: 0; background: transparent; }
+  body { display: flex; flex-direction: column; background: transparent; color: var(--fg); font: 13px/1.4 system-ui, sans-serif; }
+  header { display: flex; flex-wrap: nowrap; gap: 6px; align-items: center; padding: 6px 8px; background: var(--glass); backdrop-filter: blur(16px); border-bottom: 1px solid var(--line); container-type: inline-size; }
+  select, button { font: inherit; color: inherit; background: var(--field); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
   select { max-width: 100%; }
   button { min-width: 30px; }
   body[data-platform="ios"] [data-only="android"], body[data-platform="android"] [data-only="ios"], body:not([data-platform]) #keys { display: none; }
@@ -36,7 +40,7 @@
      Piece 3 (device switcher), 4 (⋯ menu), 5 (status strip) and 6 (Run panel)
      each add their own commented section further down; keep them separate. */
   svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
-  .btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; min-width: 0; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); white-space: nowrap; flex: none; font-size: 13px; }
+  .btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; min-width: 0; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--field); color: var(--fg); white-space: nowrap; flex: none; font-size: 13px; }
   .btn.icon { width: 28px; padding: 0; justify-content: center; }
   .btn.primary { background: var(--focus); border-color: var(--focus); color: #fff; }
   .btn[aria-pressed="true"] { border-color: var(--focus); color: var(--focus); }
@@ -54,7 +58,7 @@
     #runToggle .label { display: none; }
     #deviceSwitch .kind { display: none; }
   }
-  #stage { flex: 1; min-height: 0; display: grid; place-items: center; container-type: size; }
+  #stage { flex: 1; min-height: 0; display: grid; place-items: center; container-type: size; background: var(--glass); backdrop-filter: blur(16px); }
   /* Device frame. Our own for every device: the streams carry only the screen (headless emulator,
      simulator framebuffer), never an emulator skin. .device is fitted into the stage with container
      units; its aspect ratio (--ar), bezel and radii come from layoutDevice(). */
@@ -68,7 +72,7 @@
   .device.typing canvas { outline: 2px solid var(--focus); outline-offset: 2px; }
   #ime { position: fixed; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; resize: none; pointer-events: none; }
   #frame[aria-pressed="true"] { border-color: var(--focus); }
-  #devicesPanel { position: fixed; inset: 44px auto auto 12px; margin: 0; width: min(400px, calc(100vw - 24px)); max-height: calc(100vh - 60px); overflow: auto; padding: 6px; background: var(--bar); color: var(--fg); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.25); }
+  #devicesPanel { position: fixed; inset: 44px auto auto 12px; margin: 0; width: min(400px, calc(100vw - 24px)); max-height: calc(100vh - 60px); overflow: auto; padding: 6px; background: var(--glass-strong); backdrop-filter: blur(16px); color: var(--fg); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.25); }
   #devicesPanel h2 { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin: 8px 6px 4px; }
   #devicesPanel .row { display: flex; gap: 8px; align-items: center; padding: 6px; border-radius: 6px; }
   #devicesPanel .row + .row { border-top: 1px solid var(--line); }
@@ -78,7 +82,7 @@
   #devicesPanel .setting { display: flex; gap: 8px; align-items: center; padding: 8px 6px 4px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
   #devicesPanel p { margin: 6px; color: var(--muted); }
   #devicesPanel p.error { color: var(--bad); }
-  #devicesPanel input { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; min-width: 0; }
+  #devicesPanel input { font: inherit; color: inherit; background: var(--field); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; min-width: 0; }
   .wifiBar, #codeForm { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px; }
   #codeForm select, #pairAddress { flex: 1 1 100%; }
   #codeForm[hidden] { display: none; }
@@ -87,7 +91,7 @@
   #qrBox ol { text-align: left; margin: 8px 0; padding-left: 20px; }
   #qrImg svg { display: block; margin: 0 auto; border-radius: 6px; }
   /* Run panel: a bottom drawer; the stage shrinks and the device rescales with it. */
-  #runPanel { max-height: 45vh; display: flex; flex-direction: column; border-top: 1px solid var(--line); background: var(--bar); }
+  #runPanel { max-height: 45vh; display: flex; flex-direction: column; border-top: 1px solid var(--line); background: var(--glass); backdrop-filter: blur(16px); }
   #runPanel.tall { height: 45vh; }
   #runPanel[hidden] { display: none; }
   #runBar { display: flex; align-items: center; gap: 8px; padding: 4px 12px; border-bottom: 1px solid var(--line); min-width: 0; }
@@ -97,7 +101,7 @@
   #runCollapse { padding: 2px 8px; font-size: 12px; flex-shrink: 0; }
   #runPanel .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 12px; min-width: 0; }
   #runPanel .row + .row { border-top: 1px solid var(--line); }
-  #runPanel input { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; min-width: 0; }
+  #runPanel input { font: inherit; color: inherit; background: var(--field); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; min-width: 0; }
   #runPanel button:disabled { opacity: 0.45; }
   #runPath { flex: 1 1 240px; }
   #runArgs { flex: 1 1 160px; }
@@ -111,7 +115,7 @@
   #runNote, #runError { margin: 0; padding: 0 12px 8px; }
   #runError { color: var(--bad); }
   #runClear { margin-left: auto; }
-  #runLog { flex: 1 1 60px; min-height: 60px; margin: 0; padding: 8px 12px; overflow: auto; font: 12px/1.35 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); }
+  #runLog { flex: 1 1 60px; min-height: 60px; margin: 0; padding: 8px 12px; overflow: auto; font: 12px/1.35 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; background: color-mix(in srgb, var(--bg) 90%, transparent); }
   #runLog .err { color: var(--bad); }
   #runLog .info { color: var(--muted); }
   /* ===== Button redesign · piece 3: device switcher ==========================
@@ -134,7 +138,7 @@
   #wifiToggle[aria-expanded="true"] { color: var(--muted); }
   #wifiBlock { border-top: 1px solid var(--line); }
   /* ===== Button redesign · piece 4: ⋯ menu ================================= */
-  #moreMenu { position: fixed; inset: 44px 8px auto auto; margin: 0; width: 260px; padding: 6px; background: var(--bar); color: var(--fg); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.25); }
+  #moreMenu { position: fixed; inset: 44px 8px auto auto; margin: 0; width: 260px; padding: 6px; background: var(--glass-strong); backdrop-filter: blur(16px); color: var(--fg); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.25); }
   #moreMenu button { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; height: auto; padding: 6px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; }
   #moreMenu button:hover:not(:disabled) { background: color-mix(in srgb, var(--focus) 10%, transparent); }
   #moreMenu button:disabled { opacity: 0.45; }
@@ -145,7 +149,7 @@
   /* ===== Button redesign · piece 5: status strip =============================
      Messages and stream numbers move under the stage: one 20px line, ellipsized,
      red when bad, hidden while both are empty. */
-  #statusStrip { display: flex; gap: 8px; align-items: center; height: 20px; padding: 0 10px; font-size: 11px; color: var(--muted); background: var(--bar); border-top: 1px solid var(--line); }
+  #statusStrip { display: flex; gap: 8px; align-items: center; height: 20px; padding: 0 10px; font-size: 11px; color: var(--muted); background: var(--glass); backdrop-filter: blur(16px); border-top: 1px solid var(--line); }
   #statusStrip:not(:has(#status:not(:empty), #hud:not(:empty))) { display: none; }
   #status { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #status.bad { color: var(--bad); }
@@ -173,6 +177,13 @@
     #runBar .btn .label { display: none; }
     #runBar .btn:not(.icon) { width: 28px; padding: 0; justify-content: center; }
     #runBar .meta { display: none; }
+  }
+  /* 0.9.11 · dark surfaces are solid in the measured host colors (--glass is var(--bar) above);
+     only the floating menus/panels over the device keep their backdrop blur. */
+  @media (prefers-color-scheme: dark) {
+    html, body { background: var(--bg); }
+    header, #stage, #statusStrip, #runPanel { backdrop-filter: none; }
+    #stage { background: var(--bg); }
   }
 </style>
 </head>
