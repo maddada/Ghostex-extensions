@@ -62,6 +62,36 @@
       "items": {
         "$ref": "#/$defs/block"
       }
+    },
+    "badge": {
+      "description": "A count or a dot on the extension's sidebar mode button, set only by the running extension (PUT or PATCH /api/ext/v1/panel) on the sidebar panel of an extension with sidebar.mode; never put it in the manifest's panel file. {\"count\": 3} shows 3, over 99 shows 99+, 0 shows nothing, {} shows a dot, null removes it. It goes away when the extension stops or is removed, and doesn't show while the mode is open. Ghostex 13.7.0 and older refuse a panel that has it.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "count": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Leave it out for a dot."
+        },
+        "tone": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "attention",
+            "urgent",
+            null
+          ],
+          "description": "attention (the default, the sidebar's blue count) or urgent (red)."
+        }
+      }
     }
   },
   "$defs": {

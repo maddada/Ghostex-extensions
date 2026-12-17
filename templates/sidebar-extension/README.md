@@ -20,14 +20,23 @@ it looks like Ghostex in both themes. Needs Ghostex 11.8 or newer.
   | --- | --- |
   | `GET /api/ext/v1/panel` | The panel and its revision |
   | `PUT /api/ext/v1/panel` `{document, baseRevision?}` | Replaces the panel |
-  | `PATCH /api/ext/v1/panel` `{blocks?, removeBlocks?, title?, tabs?, baseRevision?}` | Replaces blocks by id, removes blocks |
+  | `PATCH /api/ext/v1/panel` `{blocks?, removeBlocks?, title?, tabs?, badge?, baseRevision?}` | Replaces blocks by id, removes blocks, sets or clears the mode button's badge |
   | `GET /api/ext/v1/projects` | Your projects (needs `projects.read`) |
-  | `GET /api/ext/v1/sessions?project=` | Your sessions and what they are doing (needs `sessions.read`) |
+  | `GET /api/ext/v1/sessions?project=` | Your sessions and what they are doing (needs `sessions.read`); `pendingQuestionCount` and `awaitingApproval` say which wait on a question or an approval, without the question's text |
   | `GET /api/ext/v1/events` | Server-sent events: `panelChanged`, `checklistEdited`, `panelAction`, `projectsChanged`, `sessionsChanged` |
 
   A tap on an `extension` action also arrives as `POST /ghostex/panel-action`
   on your server, with the event as the body and your own token as
   `Authorization: Bearer …`, so you can handle taps without following events.
+
+  `badge` puts a count or a dot on your mode button, like the Inbox bell's:
+  `{"count": 3}` shows 3 (over 99 shows 99+, 0 shows nothing), `{}` shows a
+  dot, `"tone": "urgent"` makes it red, and `null` removes it. Only the running
+  server sets it, on the sidebar panel of an extension with `sidebar.mode`;
+  never put it in `panel.json`. It goes away when the extension stops or is
+  removed, and doesn't show while your mode is open. Ghostex 13.7.0 and older
+  refuse a panel that has `badge` (and have no `pendingQuestionCount` or
+  `awaitingApproval`), so leave it out when talking to them.
 
   Add `surface=sidePanel` (and `session=<projectId>:<sessionId>` for a
   per-session side panel) to the panel calls for a side panel view.

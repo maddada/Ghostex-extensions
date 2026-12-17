@@ -684,7 +684,7 @@ function validateSidebarFiles(manifest, extensionDir) {
       errors.push(`${relativePath}: ${error.message}`);
       return null;
     }
-    const panelErrors = validatePanelDocument(document, { permissions: declared });
+    const panelErrors = validatePanelDocument(document, { permissions: declared, panelFile: true });
     errors.push(...panelErrors.map((error) => `${relativePath}: ${error}`));
     return panelErrors.length === 0 ? document : null;
   };
