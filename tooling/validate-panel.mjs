@@ -11,6 +11,7 @@ const MENU_MAX = 12;
 const LABEL_MAX = 200;
 const TEXT_MAX = 4000;
 const ACTION_DATA_MAX_BYTES = 4 * 1024;
+const BADGE_TONES = new Set(["attention", "urgent"]);
 const DOTS = new Set(["green", "yellow", "red", "blue", "gray"]);
 const BUTTON_STYLES = new Set(["primary", "default"]);
 const IDENT = /^[A-Za-z0-9._-]{1,64}$/;
@@ -19,7 +20,8 @@ const TABLER = /^[a-z0-9-]{1,64}$/;
 const ACTION_PERMISSIONS = { openProject: "sessions.open", focusSession: "sessions.open", newAgent: "agents.start" };
 
 const KEYS = {
-  document: ["$schema", "schema", "title", "tabs", "blocks"],
+  document: ["$schema", "schema", "title", "tabs", "blocks", "badge"],
+  badge: ["count", "tone"],
   tab: ["id", "title", "icon"],
   blockBase: ["id", "type", "tab", "title", "folded", "show"],
   rows: ["items"],
@@ -44,9 +46,11 @@ const isObject = (value) => value !== null && typeof value === "object" && !Arra
 
 /**
  * The problems with a panel document, or [] when Ghostex will take it. `permissions` is the set
- * its actions may need (the extension's declared permissions when checking its files).
+ * its actions may need (the extension's declared permissions when checking its files). `panelFile`
+ * is true for a panel file the manifest names: only the running extension sets a badge, so Ghostex
+ * refuses one there.
  */
-export function validatePanelDocument(document, { permissions = new Set() } = {}) {
+export function validatePanelDocument(document, { permissions = new Set(), panelFile = false } = {}) {
   const errors = [];
   const fail = (message) => errors.push(message);
   const only = (value, keys, at) => {
@@ -178,6 +182,20 @@ export function validatePanelDocument(document, { permissions = new Set() } = {}
   only(document, KEYS.document, "");
   if (document.schema !== SCHEMA) fail(`/schema must be ${SCHEMA}`);
   label(document.title, "/title", true);
+  if (document.badge !== undefined && document.badge !== null) {
+    if (panelFile) {
+      fail("/badge is set by the running extension (PUT or PATCH /api/ext/v1/panel), not in the manifest's panel file");
+    } else if (!isObject(document.badge)) {
+      fail('/badge is an object such as {"count": 3, "tone": "attention"}, {} for a dot, or null for none');
+    } else {
+      only(document.badge, KEYS.badge, "/badge");
+      const { count, tone } = document.badge;
+      if (count !== undefined && count !== null && !(Number.isSafeInteger(count) && count >= 0)) {
+        fail("/badge/count is a whole number, 0 or more; leave it out for a dot");
+      }
+      if (tone !== undefined && tone !== null && !BADGE_TONES.has(tone)) fail("/badge/tone is attention or urgent");
+    }
+  }
   const tabIds = new Set();
   if (document.tabs !== undefined) {
     if (!Array.isArray(document.tabs) || document.tabs.length > TABS_MAX) fail(`/tabs must be a list of at most ${TABS_MAX} tabs`);
