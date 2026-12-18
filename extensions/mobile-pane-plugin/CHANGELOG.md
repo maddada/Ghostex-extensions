@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.9.11] - {PR_MERGE_DATE}
+
+- Colors match the current Ghostex dark slate theme: in dark mode the stage, header, status strip
+  and Run panel use solid colors measured from the Ghostex window, so the view blends with the host
+  instead of showing as a dark neutral box. Views have no Ghostex theme API, so these colors are
+  fixed and do not follow later Ghostex theme changes. The floating device and ⋯ menus keep their
+  frosted blur over the device.
+- In light mode the view background is transparent and the header, menus, Run panel and status strip
+  use frosted-glass surfaces, so the host theme behind the view shows through.
+
 ## [0.9.9] - {PR_MERGE_DATE}
 
 - Say the extension's scope (`project`): it works on the project on screen, so newer Ghostex keeps its launcher in the work area header.
