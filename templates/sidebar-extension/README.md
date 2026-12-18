@@ -5,6 +5,14 @@ top-row button that swaps the whole list, like Bots) and a Today section above
 your projects. Ghostex draws the panel with its own rows, menus and tooltips, so
 it looks like Ghostex in both themes. Needs Ghostex 11.8 or newer.
 
+People can also keep the mode on screen next to their projects: a right-click on
+its button at the top offers Show Below Projects, which splits the sidebar with
+your panel under the Projects list (a line to drag between them, a title that
+folds it). Opening a session from your panel keeps the panel in view, so a
+list of things waiting on someone works as a jump list. Nothing in the manifest
+changes for this; every sidebar mode can be moved there (Ghostex newer than
+13.7).
+
 ## How it works
 
 - `panel.json` is the first panel document
