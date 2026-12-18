@@ -2,8 +2,8 @@
   "$schema": "../../schemas/ghostex-extension.schema.json",
   "name": "cozy-studio",
   "title": "Cozy Studio",
-  "description": "Watch your local Cozy Studio image jobs, ChatGPT usage and unorganized Library images in the sidebar, start or stop Studio, and hand organizing to an agent.",
-  "version": "0.1.1",
+  "description": "Watch your local Cozy Studio image jobs, ChatGPT usage and unorganized Library images in the sidebar, start or stop Studio and ComfyUI, see extensions that need you, and hand organizing to an agent.",
+  "version": "0.2.0",
   "author": "gvastethecreator",
   "icon": "icon.svg",
   "categories": [

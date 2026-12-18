@@ -2,7 +2,8 @@
 // GHOSTEX_API_URL and GHOSTEX_API_TOKEN, which reach the extension API (/api/ext/v1) for this
 // extension only. It reads a running Cozy Studio (https://github.com/gvastethecreator/cozy-studio)
 // on this computer and draws what it is doing in the panel. It never changes Studio's jobs,
-// settings or Library; on request it runs Studio's own update, on Windows the panel also starts,
+// settings or Library; on request it runs Studio's own update and, with Full control, starts and
+// stops ComfyUI through the launcher extension's tools. On Windows the panel also starts,
 // restarts and stops Studio, and with Keep Studio running on it starts Studio again when Studio
 // goes down.
 //
@@ -16,6 +17,8 @@
 // it, and reads provider readiness every 5 minutes and studio_status every 30.
 // With any Studio: the update status (/api/updates) and the newest errors (/api/logs?level=error)
 // every 10 minutes, about 1 KB each. Calls go one at a time, each with a 30 s timeout.
+// With a Studio newer than 0.3.0 it also reads ComfyUI's state (/api/comfy/server) every 2 minutes
+// and code extensions (/api/ext-host/extensions) every 10; published updates every 6 hours.
 import { execFile } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -114,6 +117,17 @@ const state = {
   checkingUpdates: false,
   /** The newest errors in Studio's log, newest first. */
   errors: null,
+  /** /api/comfy/server, after 0.3.0; null before the first read and on older Studios. */
+  comfy: null,
+  /** The launcher extension's start and stop tools, or nulls. */
+  comfyTools: { start: null, stop: null },
+  /** Installed code extensions (/api/ext-host/extensions, after 0.3.0) and style pack folders Studio refused. */
+  codeExtensions: [],
+  invalidExtensions: [],
+  /** Published extensions with a newer version than the installed one. */
+  extensionUpdates: [],
+  /** Where Studio's Settings keep Agent access, as its refusal says it. */
+  accessPath: "Studio Settings > Advanced & maintenance",
   /**
    * Ghostex refuses a whole panel when one action needs a permission the user has not granted, so
    * the agent action is left out after a refusal that names agents.start. Each studio_status read
@@ -149,7 +163,11 @@ async function studioFetch(path, init = {}) {
   }
   state.slow = false;
   const body = await response.json().catch(() => null);
-  if (response.status === 403 && body?.access === "off") throw new StudioAccessOff(body.error);
+  if (response.status === 403 && body?.access === "off") {
+    // Studio's refusal names the place, which moved between versions.
+    state.accessPath = String(body.error ?? "").match(/in (Studio Settings[^.]*)\./)?.[1] ?? state.accessPath;
+    throw new StudioAccessOff(body.error);
+  }
   if (!response.ok) throw new StudioRefused(`${path}: HTTP ${response.status}`, response.status, body);
   return body;
 }
@@ -255,6 +273,7 @@ async function syncWorkers() {
         activeByProvider: worker.activeByProvider ?? {},
         waiting: worker.waiting ?? [],
         hold: health.providerDispatch?.hold === true,
+        paused: worker.pausedProviders ?? {},
         appServer: health.appServer?.running ? { pid: health.appServer.pid ?? null } : null,
       }
     : null;
@@ -276,23 +295,97 @@ async function syncErrors() {
   state.errors = (Array.isArray(logs) ? logs : []).filter((log) => log.level === "error").slice(0, 10);
 }
 
+/**
+ * One provider's usage: studio_status.usage (newer than 0.3.0); ChatGPT's also from chatgptUsage in
+ * Studio 0.3.0 and older.
+ */
+function providerUsage(status, id) {
+  const usage = status.usage?.[id] ?? (id === "chatgpt" ? status.chatgptUsage : null);
+  if (!usage) return null;
+  return {
+    state: usage.state,
+    percentLeft: usage.percentLeft ?? usage.windowPercentLeft ?? null,
+    windowLabel: usage.windowLabel ?? null,
+    summary: usage.summary ?? null,
+  };
+}
+
 async function syncStatus() {
   const status = await tool("studio_status");
+  const before = state.status;
+  // Newer Studios list the fields one of their reads did not answer in time; those keep the last value.
+  const missing = new Set(status.unavailable ?? []);
+  const update = status.update ?? null;
   state.status = {
-    version: status.update?.currentVersion ?? null,
-    behind: status.update?.behind ?? 0,
-    latestVersion: status.update?.latestVersion ?? null,
-    channel: status.update?.channel ?? null,
+    version: update ? (update.currentVersion ?? null) : (before?.version ?? null),
+    behind: update ? (update.behind ?? 0) : (before?.behind ?? 0),
+    latestVersion: update ? (update.latestVersion ?? null) : (before?.latestVersion ?? null),
+    channel: update ? (update.channel ?? null) : (before?.channel ?? null),
     accessLabel: status.mcpAccessLabel ?? null,
     access: status.mcpAccess ?? null,
     libraryWritable: status.health?.library?.writable ?? null,
-    projectPath: status.health?.runtime?.cwd ?? null,
-    unorganized: status.unorganized ?? { total: 0, workspaces: [] },
-    chatgptUsage: status.chatgptUsage ?? null,
+    projectPath: status.health?.runtime?.cwd ?? before?.projectPath ?? null,
+    unorganized: missing.has("unorganized") ? (before?.unorganized ?? null) : (status.unorganized ?? { total: 0, workspaces: [] }),
+    chatgptUsage: missing.has("usage.chatgpt") ? (before?.chatgptUsage ?? null) : providerUsage(status, "chatgpt"),
+    antigravityUsage: missing.has("usage.antigravity") ? (before?.antigravityUsage ?? null) : providerUsage(status, "antigravity"),
   };
-  for (const workspace of state.status.unorganized.workspaces) state.workspaceNames.set(workspace.id, workspace.name);
+  // Without a sign-in Studio has no usage to report: say that instead. Only the state is read.
+  if (state.status.chatgptUsage?.state === "unknown") {
+    const session = await newerRead("/api/auth/codex");
+    state.status.chatgptUsage.signedOut = session?.status === "logged_out";
+  }
+  for (const workspace of state.status.unorganized?.workspaces ?? []) state.workspaceNames.set(workspace.id, workspace.name);
   if (status.jobs && state.api === "summary") state.jobs = status.jobs;
   state.agentsGranted = true;
+}
+
+/** A read newer Studios have and older ones answer with 404: then null. */
+async function newerRead(path) {
+  try {
+    return await studioFetch(path);
+  } catch (error) {
+    if (error instanceof StudioRefused && error.status === 404) return null;
+    throw error;
+  }
+}
+
+async function syncComfy() {
+  state.comfy = await newerRead("/api/comfy/server");
+  if (state.comfy?.server) {
+    comfyControl.note = null;
+    comfyControl.error = null;
+  }
+  const launcher = state.comfy?.launcher;
+  if (!launcher) {
+    state.comfyTools = { start: null, stop: null };
+    return;
+  }
+  const listed = await newerRead("/api/mcp/extension-tools");
+  const own = (listed?.tools ?? []).filter((item) => item.extensionId === launcher.extensionId);
+  const start = own.find((item) => item.comfyStart)?.name ?? null;
+  const stop = start && own.find((item) => item.name === start.replace(/start$/, "stop"))?.name;
+  state.comfyTools = { start, stop: stop || null };
+}
+
+async function syncExtensions() {
+  const installed = await tool("studio_extensions");
+  state.invalidExtensions = installed?.invalid ?? [];
+  const code = await newerRead("/api/ext-host/extensions");
+  state.codeExtensions = code?.extensions ?? [];
+  // Both reads can report the same folder.
+  state.invalidExtensions = [...new Map([...state.invalidExtensions, ...(code?.invalid ?? [])].map((item) => [item.folder, item])).values()];
+}
+
+/** Published versions. Studio asks GitHub for them, so this stays rare. */
+async function syncAvailable() {
+  const available = await tool("studio_available_extensions");
+  const updates = new Map();
+  for (const source of available?.sources ?? []) {
+    for (const item of source.extensions ?? []) {
+      if (item.updateAvailable) updates.set(item.id, { id: item.id, title: item.title, from: item.installedVersion, to: item.version });
+    }
+  }
+  state.extensionUpdates = [...updates.values()];
 }
 
 /** Applies one Studio event. Returns true when the panel should change now. */
@@ -302,6 +395,8 @@ function applyEvent(event) {
     else soon("status", 10 * SECOND);
     return false;
   }
+  if (event.type === "comfy.launcher") soon("comfy", SECOND);
+  if (event.type === "update.status") soon("updates", SECOND);
   if (!event.type?.startsWith("job.") || !event.payload?.id) return false;
   if (JOB_CHANGES.has(event.type)) soon("workers", AFTER_JOB_CHANGE);
   if (event.type === "job.failed") soon("errors", 10 * SECOND);
@@ -390,7 +485,7 @@ function keepFollowing() {
 const timers = new Map();
 let queue = Promise.resolve();
 /** Kinds that read Studio over plain HTTP, which does not check Agent access, so they skip while it is off. */
-const PLAIN_HTTP = new Set(["readiness", "workers", "updates", "errors"]);
+const PLAIN_HTTP = new Set(["readiness", "workers", "updates", "errors", "comfy"]);
 
 const tasks = {
   jobs: { run: syncJobs, every: () => 10 * MINUTE },
@@ -412,6 +507,13 @@ const tasks = {
     every: () => (["checking", "updating", "restarting"].includes(state.updates?.phase) ? 15 * SECOND : 10 * MINUTE),
   },
   errors: { run: () => (state.accessOff ? "skipped" : syncErrors()), every: () => 10 * MINUTE },
+  // About 0.5 KB. Every 5 s while ComfyUI starts.
+  comfy: {
+    run: () => (state.accessOff ? "skipped" : syncComfy()),
+    every: () => (state.comfy?.launcher?.starting || comfyControl.phase ? 5 * SECOND : state.comfy ? 2 * MINUTE : 10 * MINUTE),
+  },
+  extensions: { run: syncExtensions, every: () => 10 * MINUTE },
+  available: { run: syncAvailable, every: () => 6 * 60 * MINUTE },
 };
 
 function schedule(kind, delay) {
@@ -436,6 +538,7 @@ function run(kind) {
         state.accessOff = false;
         // The plain HTTP reads skipped while access was off.
         soon("workers", 0);
+        soon("comfy", 0);
         if (state.api === "legacy") soon("readiness", 0);
       }
       if (!timers.has(kind)) schedule(kind, tasks[kind].every());
@@ -447,6 +550,7 @@ function run(kind) {
         if (studioLog) studioLog.stale = true;
         // The next Studio may be an older or newer one.
         state.api = null;
+        state.comfy = null;
         stopFollowing();
         schedule(kind, OFFLINE_RETRY);
       } else if (error instanceof StudioAccessOff) {
@@ -467,13 +571,18 @@ function run(kind) {
   return queue;
 }
 
-const readAll = () => Object.keys(tasks).forEach(run);
+// Published versions cost a GitHub request each time, so only the 6-hour timer and Refresh read them.
+const readAll = () => Object.keys(tasks).filter((kind) => kind !== "available").forEach(run);
 
 let lastRefresh = 0;
+let lastAvailable = Date.now();
 function refreshAll() {
   if (Date.now() - lastRefresh < 20 * SECOND) return;
   lastRefresh = Date.now();
   readAll();
+  if (Date.now() - lastAvailable < 15 * MINUTE) return;
+  lastAvailable = Date.now();
+  run("available");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -753,10 +862,12 @@ async function stopStudio() {
 
 /** Studio's managed restart when its launcher offers one; otherwise a stop and a start. */
 async function restartStudio(confirmed) {
-  const updates = confirmed ? null : await peek("/api/updates");
+  const updates = await peek("/api/updates");
   if (updates?.phase === "updating") throw new Error("Studio is installing an update and restarts by itself when it is done.");
-  if (updates?.canRestart) {
-    const restarted = await peek("/api/updates/restart", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  // After the user confirmed, a Studio newer than 0.3.0 restarts itself with jobs in flight too and requeues them.
+  const force = confirmed && updates?.canForceRestart === true;
+  if (force || (!confirmed && updates?.canRestart)) {
+    const restarted = await peek("/api/updates/restart", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(force ? { force: true } : {}) });
     if (!restarted) throw new Error("Studio refused to restart. Try again when its jobs finish.");
     const back = await waitFor(async () => {
       const now = await peek("/api/updates");
@@ -823,6 +934,68 @@ async function checkUpdates() {
     console.error(`Check for updates: ${error.message}`);
   } finally {
     state.checkingUpdates = false;
+    render();
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// ComfyUI (Studio newer than 0.3.0)
+//
+// Start and Stop call the launcher extension's own tools through POST /api/mcp/call, as an agent
+// would, so Studio checks Agent access on them: they need Full control. The panel never uses the
+// routes of Studio's own page, and Open log stays there because Studio opens it only for that page.
+
+const comfyControl = {
+  /** starting | stopping, while one runs. */
+  phase: null,
+  /** A tap on Stop, waiting for "Stop". */
+  confirm: false,
+  /** Why the last Start or Stop failed, or what the user has to do in ComfyUI Desktop. */
+  error: null,
+  note: null,
+};
+
+async function comfyCall(name, args) {
+  const response = await fetch(`${studioOrigin()}/api/mcp/call`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name, arguments: args }),
+    // A first start on a CPU can take 3 minutes, which Studio waits for.
+    signal: AbortSignal.timeout(200 * SECOND),
+  });
+  const body = await response.json().catch(() => ({}));
+  if (response.status === 403) throw new Error("Needs Full control access in Studio.");
+  if (!response.ok) throw new Error(body?.error ?? `Studio refused (HTTP ${response.status}).`);
+  return body;
+}
+
+async function onComfy(name) {
+  if (comfyControl.phase) return;
+  comfyControl.error = null;
+  comfyControl.note = null;
+  const confirmed = comfyControl.confirm;
+  comfyControl.confirm = name === "comfy-stop";
+  if (state.accessOff || comfyControl.confirm || (name !== "comfy-start" && !(name === "comfy-confirm" && confirmed))) return render();
+  const stopping = name === "comfy-confirm";
+  const handle = state.comfy?.server?.handle;
+  const toolName = stopping ? state.comfyTools.stop : state.comfyTools.start;
+  if (!toolName || (stopping && !handle)) return render();
+  comfyControl.phase = stopping ? "stopping" : "starting";
+  render();
+  soon("comfy", 3 * SECOND);
+  try {
+    const result = await comfyCall(toolName, stopping ? { handle } : {});
+    // A grant request shows in the row from Studio's own state.
+    if (result?.reason === "desktop") comfyControl.note = "Click Launch in ComfyUI Desktop.";
+  } catch (error) {
+    comfyControl.error = error.name === "TimeoutError" ? "Studio did not answer within 200 seconds." : error.message;
+    console.error(`${toolName}: ${comfyControl.error}`);
+  } finally {
+    comfyControl.phase = null;
+    run("comfy");
+    // Studio forgets a server after two reads that miss it.
+    if (stopping) run("comfy");
+    run("status");
     render();
   }
 }
@@ -1216,8 +1389,10 @@ function summaryBlock() {
     if (queued) parts.push(`${queued} queued`);
     if (failed) parts.push(`${failed} failed in 24 h`);
     if (!running && !queued && needs_review) parts.push(`${needs_review} to review`);
+    const paused = pausedProviders().map(([id]) => `${providerName(id)} paused`);
+    parts.unshift(...paused);
     if (parts.length) subtitle = parts.join(" · ");
-    dot = running || queued ? "green" : failed ? "red" : "gray";
+    dot = paused.length ? "yellow" : running || queued ? "green" : failed ? "red" : "gray";
   }
   return {
     id: "summary",
@@ -1422,6 +1597,12 @@ function updatesBlocks() {
       items.push({ id: `commit-${index}`, icon: "git-commit", title: label(commit.title, "Commit"), trailing: String(commit.commit).slice(0, 7) }),
     );
     if (commits.length && updates.behind > commits.length) items.push({ id: "commits-more", icon: "dots", title: `${updates.behind - commits.length} more` });
+    // Release checks after 0.3.0 bring the notes of each release the update applies.
+    (updates.releaseNotes ?? []).slice(0, 5).forEach((note, index) => {
+      if (/^https:\/\//.test(note.url ?? "")) {
+        items.push({ id: `note-${index}`, icon: "news", title: `What's new in ${note.version}`, action: { openUrl: note.url } });
+      }
+    });
   } else {
     items.push({ id: "update", icon: "circle-check", dot: "green", title: "Studio is up to date", subtitle: checked });
   }
@@ -1458,11 +1639,35 @@ function errorsBlock() {
   return { id: "errors", type: "rows", tab: "studio", title: "Recent errors", show: 3, items };
 }
 
+/** Antigravity's quota, when Studio can read it. */
+function antigravityBlock() {
+  const usage = state.status?.antigravityUsage;
+  if (!usage || usage.state === "unknown") return null;
+  if (usage.state === "window" && typeof usage.percentLeft === "number") {
+    const value = Math.max(0, Math.min(100, Math.round(usage.percentLeft)));
+    return { id: "quota-antigravity", type: "progress", tab: "jobs", title: "Antigravity", value, max: 100, label: [`${value}% left`, usage.windowLabel].filter(Boolean).join(" · ") };
+  }
+  return {
+    id: "quota-antigravity",
+    type: "rows",
+    tab: "jobs",
+    items: [
+      {
+        id: "antigravity",
+        icon: "alert-circle",
+        dot: usage.state === "exhausted" ? "red" : "yellow",
+        title: usage.state === "exhausted" ? "Antigravity quota is used up" : "Antigravity",
+        subtitle: label(usage.summary, "Open Studio to see it."),
+      },
+    ],
+  };
+}
+
 function quotaBlock() {
   const usage = state.status?.chatgptUsage;
   if (usage && usage.state !== "unknown") {
-    if (usage.state === "window" && typeof usage.windowPercentLeft === "number") {
-      const value = Math.max(0, Math.min(100, Math.round(usage.windowPercentLeft)));
+    if (usage.state === "window" && typeof usage.percentLeft === "number") {
+      const value = Math.max(0, Math.min(100, Math.round(usage.percentLeft)));
       return { id: "quota", type: "progress", tab: "jobs", title: "ChatGPT", value, max: 100, label: [`${value}% left`, usage.windowLabel].filter(Boolean).join(" · ") };
     }
     const exhausted = usage.state === "exhausted";
@@ -1520,6 +1725,16 @@ function attentionBlock() {
     trailing: clock(group.updatedAt),
     action: groupLink(group),
   }));
+  items.unshift(
+    ...pausedProviders().map(([id, pause]) => ({
+      id: `paused-${id}`,
+      icon: "player-pause",
+      dot: "yellow",
+      title: `${providerName(id)} jobs are paused`,
+      subtitle: label(pause?.message, "Sign in again in Studio Settings."),
+      action: studioLink(),
+    })),
+  );
   const review = state.jobs?.counts?.needs_review ?? 0;
   if (review) {
     items.push({
@@ -1613,7 +1828,7 @@ function libraryBlocks() {
 /** What each Agent access level lets agents do in Studio. */
 const ACCESS_HINTS = {
   read: "Agents read Studio and change nothing.",
-  organize: "Agents also tag and collect images.",
+  organize: "Agents also organize the Library.",
   write: "Agents also generate, import and change settings.",
 };
 const GB = 1024 ** 3;
@@ -1637,13 +1852,15 @@ function studioBlock() {
       ? status.channel === "releases"
         ? `Version ${status.latestVersion} is available`
         : `${plural(status.behind, "commit")} behind`
-      : "Up to date";
+      : state.updates?.error
+        ? "Updates could not be checked. See below."
+        : "Up to date";
   const items = [
     {
       id: "version",
       icon: "icon.svg",
       dot: status.behind > 0 ? "yellow" : "green",
-      title: `Studio ${status.version ?? ""}`.trim(),
+      title: `Studio ${status.version ?? state.updates?.currentVersion ?? ""}`.trim(),
       subtitle: status.behind > 0 ? `${updateText}. See Updates below.` : updateText,
       action: studioLink(),
     },
@@ -1670,7 +1887,9 @@ function studioBlock() {
     });
   }
   const usage = status.chatgptUsage;
-  if (usage) {
+  if (usage?.signedOut) {
+    items.push({ id: "chatgpt", icon: "message-chatbot", dot: "yellow", title: "ChatGPT", subtitle: "Not signed in. Sign in in Studio Settings.", action: studioLink() });
+  } else if (usage) {
     items.push({
       id: "chatgpt",
       icon: "message-chatbot",
@@ -1718,6 +1937,112 @@ const PROVIDERS = {
   dry_run: "Dry run",
 };
 
+const providerName = (id) => PROVIDERS[id] ?? label(id, "Provider");
+/** Providers Studio paused until the user signs in again. */
+const pausedProviders = () => Object.entries(state.workers?.paused ?? {});
+
+/** A link to ComfyUI: Studio's own view of it, or its address when it forbids framing. */
+function comfyLink(server) {
+  if (server.frameable !== false) return { openUrl: `${ui ?? studio}/#comfy` };
+  return /^(https:\/\/|http:\/\/(localhost|127\.[0-9.]+|\[::1\])([:/?#]|$))/.test(server.url) ? { openUrl: server.url } : studioLink();
+}
+
+/** ComfyUI as Studio reports it (after 0.3.0): its state first, then what fixes it. */
+function comfyBlocks() {
+  const comfy = state.comfy;
+  if (!comfy) return [];
+  const { launcher, server } = comfy;
+  const full = state.status?.access === "write";
+  const tools = state.comfyTools;
+  // Until studio_status says the level, neither the buttons nor the reason show.
+  const needsAccess = state.status ? `Start and Stop need Full control. Agent access is ${state.status.accessLabel ?? "lower"}.` : "";
+  const row = { id: "comfy", icon: "vector-triangle", title: "ComfyUI" };
+  const buttons = [];
+  const start = () => {
+    if (full && tools.start) buttons.push({ title: "Start ComfyUI", icon: "player-play", style: "primary", action: { extension: "comfy-start" } });
+  };
+  if (comfyControl.phase === "stopping") {
+    Object.assign(row, { dot: "blue", trailing: "Stopping", subtitle: "Studio is closing it." });
+  } else if (server) {
+    const own = !!server.handle;
+    const address = server.url.replace(/^https?:\/\//, "").replace(/\/$/, "");
+    Object.assign(row, {
+      dot: "green",
+      trailing: "Running",
+      subtitle: [server.version && `v${server.version}`, address, own && typeof server.idle === "number" && `stops after ${server.idle} min idle`].filter(Boolean).join(" · "),
+      action: comfyLink(server),
+    });
+    buttons.push({ title: "Open ComfyUI", icon: "external-link", action: comfyLink(server) });
+    if (own && tools.stop && full) buttons.push({ title: "Stop ComfyUI", icon: "player-stop", action: { extension: "comfy-stop" } });
+    if (!own) row.subtitle = `${row.subtitle} · started outside Studio`;
+    else if (tools.stop && !full) row.subtitle = `${row.subtitle} · ${needsAccess}`;
+  } else if (launcher?.grantRequest) {
+    Object.assign(row, { dot: "yellow", trailing: "Waiting", subtitle: `Allow ${launcher.title} to start it, in Studio Settings > Extensions.`, action: studioLink() });
+  } else if (launcher?.starting || comfyControl.phase === "starting") {
+    const since = launcher?.startingSince ? ` since ${clock(launcher.startingSince)}` : "";
+    Object.assign(row, { dot: "blue", trailing: "Starting", subtitle: `Starting${since}. A first start takes a few minutes; Studio can cancel it.`, action: studioLink() });
+  } else if (launcher?.failure) {
+    const log = launcher.failure.log ? " Its log opens from Studio." : "";
+    const access = !full && needsAccess ? ` ${needsAccess}` : "";
+    Object.assign(row, { dot: "red", trailing: "Failed", subtitle: label(`${launcher.failure.message}${log}${access}`, "ComfyUI did not start."), action: studioLink() });
+    start();
+  } else if (launcher && comfy.detected) {
+    Object.assign(row, { dot: "gray", trailing: "Off", subtitle: !tools.start ? `${launcher.title} starts it, from Studio.` : full ? "Start it here or from Studio." : needsAccess });
+    start();
+  } else if (comfy.desktop) {
+    Object.assign(row, { dot: "gray", trailing: "Off", subtitle: "Open ComfyUI Desktop to start it." });
+  } else if (comfy.detected) {
+    Object.assign(row, { dot: "gray", trailing: "Off", subtitle: "Start it yourself, or enable a launcher extension in Studio.", action: studioLink() });
+  } else {
+    Object.assign(row, { dot: "gray", trailing: "Not set up", subtitle: "Studio found no ComfyUI on this computer.", action: studioLink() });
+  }
+  if (!row.subtitle) delete row.subtitle;
+  const items = [row];
+  // The row already says why a start failed or what it waits for.
+  if (comfyControl.error && !launcher?.failure) items.push({ id: "comfy-error", icon: "alert-triangle", dot: "red", title: "Could not control ComfyUI", subtitle: label(comfyControl.error, "Unknown error") });
+  if (comfyControl.note) items.push({ id: "comfy-note", icon: "info-circle", dot: "yellow", title: "ComfyUI needs you", subtitle: label(comfyControl.note, "See Studio.") });
+  const incomplete = comfy.incompleteProviders?.length ?? 0;
+  if (incomplete) {
+    items.push({ id: "comfy-incomplete", icon: "alert-circle", dot: "yellow", title: `${plural(incomplete, "ComfyUI provider")} missing files or nodes`, subtitle: "Set it up in Studio.", action: studioLink() });
+  }
+  if (comfyControl.confirm && server?.handle) {
+    items.push({ id: "comfy-confirm", icon: "alert-triangle", dot: "yellow", title: "Stop ComfyUI?", subtitle: "Anything it has queued or running is lost." });
+    buttons.length = 0;
+    buttons.push(
+      { title: "Stop", icon: "player-stop", action: { extension: "comfy-confirm" } },
+      { title: "Keep running", icon: "x", style: "primary", action: { extension: "comfy-cancel" } },
+    );
+  }
+  return [
+    { id: "comfy", type: "rows", tab: "studio", title: "ComfyUI", items },
+    ...(buttons.length && !comfyControl.phase ? [{ id: "comfy-buttons", type: "buttons", tab: "studio", items: buttons }] : []),
+  ];
+}
+
+/** Installed extensions that need the user: a problem, or a newer published version. */
+function extensionsBlock() {
+  const items = [];
+  const titles = new Map(state.codeExtensions.map((item) => [item.id, item.title]));
+  for (const item of state.codeExtensions) {
+    const problem =
+      item.state === "needs_approval"
+        ? ["yellow", `Needs your approval: ${item.reason ?? "review it in Studio"}`]
+        : item.state === "blocked"
+          ? ["red", `Blocked: ${item.reason ?? "this Studio cannot run it"}`]
+          : item.state === "enabled" && item.process === "failed"
+            ? ["red", `Stopped with an error: ${item.lastError ?? "see Studio"}`]
+            : null;
+    if (problem) items.push({ id: `problem-${items.length}`, icon: "puzzle", dot: problem[0], title: label(item.title, "Extension"), subtitle: label(problem[1], "See Studio"), action: studioLink() });
+  }
+  for (const item of state.invalidExtensions) {
+    items.push({ id: `invalid-${items.length}`, icon: "puzzle", dot: "red", title: label(item.folder, "Extension"), subtitle: label(`Studio cannot load it: ${item.issues?.[0] ?? "invalid"}`, "Invalid"), action: studioLink() });
+  }
+  for (const item of state.extensionUpdates) {
+    items.push({ id: `newer-${items.length}`, icon: "download", dot: "yellow", title: label(titles.get(item.id) ?? item.title, "Extension"), subtitle: "Update it in Studio Settings > Extensions.", trailing: label(`${item.from} → ${item.to}`, "Update"), action: studioLink() });
+  }
+  return items.length ? { id: "extensions", type: "rows", tab: "studio", title: "Extensions", show: 4, items } : null;
+}
+
 function workersBlock() {
   const workers = state.workers;
   if (!workers) return null;
@@ -1739,7 +2064,7 @@ function workersBlock() {
     items.push({
       id: `provider-${id}`,
       dot: busy(id) ? "green" : "blue",
-      title: PROVIDERS[id] ?? label(id, "Provider"),
+      title: providerName(id),
       trailing: [limit ? `${busy(id)}/${limit}` : `${busy(id)} busy`, waiting.get(id) && `${waiting.get(id)} waiting`].filter(Boolean).join(" · "),
     });
   }
@@ -1800,7 +2125,7 @@ function documentFor() {
       type: "empty",
       tab,
       title: "Turn on Agent access in Studio",
-      subtitle: "Studio Settings > Advanced & maintenance > Agent access. Read only is enough.",
+      subtitle: `${state.accessPath} > Agent access. Read only is enough.`,
       icon: "lock",
       action: studioLink(),
     });
@@ -1810,6 +2135,7 @@ function documentFor() {
       summaryBlock(),
       ...controlBlocks("jobs"),
       quotaBlock(),
+      antigravityBlock(),
       activeBlock(),
       attentionBlock(),
       stuckButtons(),
@@ -1819,6 +2145,8 @@ function documentFor() {
       ...controlBlocks("studio"),
       studioBlock(),
       ...updatesBlocks(),
+      ...comfyBlocks(),
+      extensionsBlock(),
       workersBlock(),
       keeperBlock(),
       outagesBlock(),
@@ -1954,6 +2282,7 @@ createServer((request, response) => {
       else if (event.name === "keep") onKeep();
       else if (event.name === "update-check") checkUpdates();
       else if (/^log-/.test(event.name ?? "")) onLog(event.name);
+      else if (/^comfy-/.test(event.name ?? "")) onComfy(event.name);
       else onControl(event.name);
     });
     return;
@@ -1967,5 +2296,8 @@ createServer((request, response) => {
   run("workers");
   run("updates");
   run("errors");
+  run("comfy");
+  run("extensions");
+  run("available");
   keepWatching(10 * SECOND);
 });

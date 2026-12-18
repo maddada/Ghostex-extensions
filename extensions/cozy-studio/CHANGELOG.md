@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.2.0] - {PR_MERGE_DATE}
+
+- Works with Cozy Studio 1.0.0-beta.1 and still with 0.3.0: the ChatGPT usage
+  is read from its new place, and the Agent access hint names Settings where
+  your Studio has it.
+- ComfyUI on the Studio tab (Studio newer than 0.3.0): off, starting, waiting
+  for your Allow, running or failed with its reason, providers that lack files
+  or nodes, and Open. With Full control and the ComfyUI Starters extension,
+  Start and Stop; Stop asks first.
+- Extensions on the Studio tab, only when one needs you: needs approval,
+  blocked, stopped with an error, a folder Studio cannot load, or a newer
+  published version.
+- Providers Studio paused until you sign in again show on the Jobs tab and in
+  the Cozy Studio row.
+- Antigravity's quota shows on the Jobs tab when Studio can read it.
+- A signed-out ChatGPT says so, and the Studio row no longer says "Up to date"
+  when Studio could not check for updates.
+- With a Studio newer than 0.3.0, Restart anyway with jobs in flight uses
+  Studio's own restart, which requeues them, and Updates links each release's
+  notes.
+
 ## [0.1.1] - {PR_MERGE_DATE}
 
 - Say the extension's scope (`app`): it is app-wide, so newer Ghostex lets you pin it on the sidebar's rail.
