@@ -3,65 +3,139 @@
 See what your local [Cozy Studio](https://github.com/gvastethecreator/cozy-studio)
 is doing without leaving Ghostex: image jobs in progress, failed batches, jobs
 to review, your ChatGPT usage and the Library images that still have no tags or
-collection. On Windows it also starts, restarts and stops Studio, and can keep
-it running. Ghostex draws
+collection. It shows ComfyUI and the extensions that need you, and on Windows it
+also starts, restarts and stops Studio, and can keep it running. Ghostex draws
 it with its own rows, so it matches both themes and also shows on the Ghostex
-phone app. Needs Ghostex 11.8 or newer and Cozy Studio 0.3.0 or newer on this
-computer: the clean Stop, the disk and database figures and stuck jobs come
-from that release.
+phone app.
+
+## Requirements
+
+- Ghostex 11.8 or newer.
+- Cozy Studio 0.3.0 or newer on this computer.
+- Start, Stop and Keep Studio running: Windows.
+
+Some parts need Cozy Studio **1.0.0-beta.1 or newer** and stay hidden on 0.3.0:
+
+- ComfyUI's state, Start, Stop and Open.
+- Extensions that need your approval, are blocked or stopped with an error.
+  Folders Studio cannot load and newer published versions also show on 0.3.0.
+- **Restart anyway** through Studio's own restart, and release notes under
+  Updates.
+- The Antigravity quota.
+
+## Setup
+
+1. Run Cozy Studio. Studio writes the port it listens on to `server.json` in
+   its data folder (`%LOCALAPPDATA%\Cozy Studio` on Windows,
+   `~/Library/Application Support/Cozy Studio` on macOS,
+   `~/.local/share/cozy-studio` on Linux), and the extension reads it before
+   each call, so it finds Studio on another port too. Without the file it uses
+   `http://127.0.0.1:17223`, Studio's default address.
+2. In Studio, keep **Agent access** at Read only or higher (**Settings >
+   Maintenance > Local agents**; **Advanced & maintenance** in 0.3.0). The
+   extension reads Studio through the same read-only tools agents use, so at
+   Off the panel asks you to turn it on.
+3. Install the extension from **Settings > Extensions** in Ghostex.
+
+If Studio is not running, the panel says so and follows Studio again within 30
+seconds of its start.
 
 ![Jobs tab](metadata/jobs.png)
 
 ## What it shows
 
-- **Section above your projects**: one Cozy Studio row with what is happening
-  now ("2 running · 1 failed in 24 h"). The dot is green while jobs run, red
-  after a failure and yellow when Studio's Agent access is off. Click it to
-  open Studio.
-- **Cozy Studio mode** (its button in the sidebar's top row) and **side
-  panel** (pick Cozy Studio in the side panel's view list), with three tabs:
-  - **Jobs**: the ChatGPT usage (the share of the usage window left, or a
-    warning when jobs spend credits or the usage is used up), jobs in progress
-    grouped by batch, batches that failed in the last 24 hours, and how many
-    jobs Studio could not confirm and needs you to review. Click a row to open
-    that batch or job in Studio, or the review row to open the jobs to review.
-    Studio 0.2.0 and older open the workspace instead. Jobs that run with no
-    update for 30 minutes show as stuck, and buttons open the review list or
-    the stuck job in Studio.
-  - **Library**: each workspace with images that have no tags or collection.
-    Click one to open Studio on its unorganized images. Its menu has
-    **Organize with an agent**, which opens a new agent in your Cozy Studio
-    project with a prompt ready to send (it is not sent for you). The agent
-    uses the `cozy-studio-mcp` skill and asks before it changes anything.
-  - **Studio**: version, Agent access level (Read only, Organize or Full
-    control) with what it lets agents do, ChatGPT sign-in, and the free space
-    on the Library's disk with the database's size and schema version (yellow
-    below 10 GB free, red below 2 GB). **Updates** lists the new commits and has
-    **Check for updates** and **Update and restart** (see
-    [Updating Studio](#updating-studio)). **Recent errors** shows the newest
-    errors in Studio's log with their time. Under **Workers**: how many of Studio's workers are busy, how
-    many jobs wait in the queue, and each provider with work against its own
-    limit ("ChatGPT 3/8 · 2 waiting"). It warns when provider dispatch is on
-    hold (Studio started with `STUDIO_HOLD_PROVIDER_DISPATCH=1` and leaves the
-    jobs it found at startup waiting) and when the Codex app-server is running,
-    because jobs on it spend Codex usage.
-- **Refresh** reads everything again (at most once every 20 seconds).
-- **Start, Restart and Stop** (Windows): the Studio tab and the menu of the
-  Cozy Studio row start Studio while it is down, and restart or stop it while
-  it runs. See [Starting and stopping Studio](#starting-and-stopping-studio).
-- **Keep Studio running** (Windows): a switch on the Studio tab that starts
-  Studio again when it goes down, with the list of times Studio was down. See
-  [Keeping Studio running](#keeping-studio-running).
-- **Studio's log** and **Logs folder**: open the file Studio writes its output
-  to, and the folder with Studio's own logs.
+**Section above your projects:** one Cozy Studio row with what is happening now
+("2 running · 1 failed in 24 h"). The dot is green while jobs run, red after a
+failure and yellow when Agent access is off or a provider is paused. Click it
+to open Studio.
 
-Apart from Stop, Restart, Update and Keep Studio running, which end or rerun
-the jobs Studio has in flight, the extension never starts, retries or cancels
-jobs, changes settings or touches Library files. It reads Studio's logs.
+**Cozy Studio mode** (its button in the sidebar's top row) and **side panel**
+(pick Cozy Studio in the side panel's view list) have three tabs.
+
+### Jobs
+
+- ChatGPT usage: the share of the usage window left, or a warning when jobs
+  spend credits or the usage is used up.
+- Antigravity quota, when Studio can read it (1.0.0-beta.1 or newer).
+- Jobs in progress, grouped by batch.
+- Batches that failed in the last 24 hours.
+- How many jobs Studio could not confirm and needs you to review.
+- Jobs that run with no update for 30 minutes, shown as stuck.
+- Providers Studio paused until you sign in again.
+
+Click a row to open that batch or job in Studio, or the review row to open the
+jobs to review. Studio 0.2.0 and older open the workspace instead.
+
+### Library
+
+Each workspace with images that have no tags or collection. Click one to open
+Studio on its unorganized images.
+
+Its menu has **Organize with an agent**, which opens a new agent in your Cozy
+Studio project with a prompt ready to send (it is not sent for you). The agent
+uses the `cozy-studio-mcp` skill and asks before it changes anything.
+
+![Library tab](metadata/library.png)
+
+### Studio
+
+| Block | What it shows |
+| --- | --- |
+| Status | Version, Agent access level and what it lets agents do, ChatGPT sign-in, free space on the Library's disk (yellow below 10 GB, red below 2 GB) and the database. |
+| Updates | New commits or the new version, **Check for updates** and **Update and restart**. See [Updating Studio](#updating-studio). |
+| ComfyUI | Its state, **Open**, **Start** and **Stop**. See [ComfyUI](#comfyui). |
+| Extensions | Only those that need you. See [Extensions](#extensions). |
+| Workers | Busy workers, queued jobs and each provider against its limit. It warns when provider dispatch is on hold or the Codex app-server is running, because jobs on it spend Codex usage. |
+| Keep Studio running | A switch that starts Studio again when it goes down (Windows), and the list of times it was down. See [Keeping Studio running](#keeping-studio-running). |
+| Recent errors | The newest errors in Studio's log with their time. |
+| Logs | **Studio's log** and **Logs folder**. See [Studio's logs](#studios-logs). |
+
+![Studio tab](metadata/studio.png)
+
+## What you can do
+
+- **Refresh** reads everything again (at most once every 20 seconds).
+- **Start, Restart and Stop** (Windows): on the Studio tab and in the menu of
+  the Cozy Studio row. See
+  [Starting and stopping Studio](#starting-and-stopping-studio).
+- **Check for updates** and **Update and restart**.
+- **Start** and **Stop ComfyUI**, with a launcher extension and Full control.
+
+Apart from those, the extension never starts, retries or cancels jobs, changes
+settings or touches Library files. Stop, Restart, Update and Keep Studio running
+end or rerun the jobs Studio has in flight.
 
 Ghostex's extension API has no notifications or toasts (an extension can only
 draw its panel and handle its taps), so the panel shows finished batches and
 failed jobs but does not pop up a notice.
+
+## ComfyUI
+
+The Studio tab shows ComfyUI as Studio reports it:
+
+| State | What the row says | What you can do |
+| --- | --- | --- |
+| Not set up | Studio found no ComfyUI. | |
+| Off | Why it cannot start here, if it cannot. | **Start ComfyUI** |
+| Waiting | A launcher extension needs your Allow. | Allow it in Studio. |
+| Starting | Since when. | Cancel a slow start in Studio. |
+| Running | Version, address and idle stop, or that it was started outside Studio. | **Open**, **Stop ComfyUI** |
+| Failed | Studio's reason. | **Start ComfyUI** again; open its log in Studio. |
+
+**Start** and **Stop** call the tools of the launcher extension (such as ComfyUI
+Starters) through `POST /api/mcp/call`, so Studio's Agent access governs them:
+they need **Full control**, and at a lower level the row says so. Stop asks
+first, because whatever ComfyUI has queued or running is lost; it stops only a
+ComfyUI that Studio started. Cancelling a slow start and opening the start log
+stay in Studio: Studio allows them only from its own page. **Open ComfyUI**
+opens Studio's ComfyUI view, or ComfyUI's address when it cannot be framed.
+
+## Extensions
+
+The **Extensions** block appears only when an installed extension needs you: it
+needs your approval, is blocked, stopped with an error, sits in a folder Studio
+cannot load, or has a newer published version. Click a row to open Studio; you
+approve and update extensions there.
 
 ## Starting and stopping Studio
 
@@ -79,8 +153,8 @@ On Windows, the panel controls a Studio that runs from its Git checkout with
   then from Bun's default install folder (`.bun\bin` in your user folder),
   then from `PATH`.
 - **Restart** asks Studio to restart itself when its launcher allows it (Studio
-  started with `bun run dev` and no jobs in flight). Otherwise it stops and
-  starts Studio.
+  started with `bun run dev`), also with jobs in flight after you confirm on a
+  Studio newer than 0.3.0. Otherwise it stops and starts Studio.
 - **Stop** asks Studio to shut down the way Ctrl+C does (`POST
   /api/updates/stop`, in Studio 0.3.0 or newer): it records the jobs it
   interrupts and stops what it started, and its launcher ends the UI. If Studio
@@ -155,23 +229,6 @@ one it opens Studio's own logs folder (`.studio\logs` in the Library), which
 **Logs folder** always opens. Files open with their default app and folders in
 Explorer.
 
-## Setup
-
-1. Run Cozy Studio. Studio writes the port it listens on to `server.json` in
-   its data folder (`%LOCALAPPDATA%\Cozy Studio` on Windows,
-   `~/Library/Application Support/Cozy Studio` on macOS,
-   `~/.local/share/cozy-studio` on Linux), and the extension reads it before
-   each call, so it finds Studio on another port too. Without the file it uses
-   `http://127.0.0.1:17223`, Studio's default address.
-2. In Studio, keep **Settings > Advanced & maintenance > Agent access** at
-   Read only or higher. The extension reads Studio through the same read-only
-   tools agents use, so Studio's Agent access governs it: at Off, the panel
-   asks you to turn it on.
-3. Install the extension from **Settings > Extensions** in Ghostex.
-
-If Studio is not running, the panel says so and follows Studio again within 30
-seconds of its start.
-
 ## How it stays light on Studio
 
 With Cozy Studio 0.3.0 or newer:
@@ -195,8 +252,16 @@ With any Studio, the worker pool (`GET /api/health`, about 1.5 KB) at start,
 every minute while jobs run or wait, every 10 minutes when Studio is idle, and
 3 seconds after a job changes state. Also Studio's update status
 (`GET /api/updates`) and its newest errors (`GET /api/logs?level=error&limit=10`)
-every 10 minutes, about 1 KB each. These are plain HTTP, which does not check
-Agent access, so the extension skips them while Agent access is off.
+every 10 minutes, about 1 KB each. With a Studio newer than 0.3.0, ComfyUI's
+state (`GET /api/comfy/server`, under 1 KB) every 2 minutes, every 5 seconds
+while ComfyUI starts, with the launcher's tool names
+(`GET /api/mcp/extension-tools`); code extensions
+(`GET /api/ext-host/extensions`) every 10 minutes. With the ChatGPT usage unknown, `studio_status` also reads its sign-in state
+(`GET /api/auth/codex`; only the state is used). These are plain HTTP, which
+does not check Agent access, so the extension skips them while Agent access is
+off. Installed style packs (`studio_extensions`) are read every 10 minutes, and
+published versions (`studio_available_extensions`, which makes Studio ask
+GitHub) at start, every 6 hours and on Refresh at most every 15 minutes.
 
 Either way, one call runs at a time, each with a 30-second timeout. A call that
 times out is tried again after 2 minutes; the panel keeps what it last read.
