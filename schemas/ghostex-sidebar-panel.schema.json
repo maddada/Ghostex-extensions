@@ -122,7 +122,7 @@
       "description": "<projectId>:<sessionId>"
     },
     "action": {
-      "description": "What a tap does. openProject and focusSession need sessions.open, newAgent needs agents.start; extension goes back to the extension as a panelAction event.",
+      "description": "What a tap does. openProject, focusSession and messageCoordinator need sessions.open, newAgent needs agents.start; extension goes back to the extension as a panelAction event. Ghostex older than messageCoordinator leaves out a panel that uses it.",
       "oneOf": [
         {
           "type": "object",
@@ -173,6 +173,36 @@
                 },
                 "agent": {
                   "$ref": "#/$defs/ident"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "messageCoordinator"
+          ],
+          "properties": {
+            "messageCoordinator": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "project",
+                "draft"
+              ],
+              "description": "Opens the project's main coordinator with draft added after what its chat box holds, not sent. Refused with a notice when the project has no coordinator.",
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/label",
+                  "description": "A project path (~/dev/app) or project id."
+                },
+                "draft": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4000,
+                  "description": "Added to the coordinator's chat box, not sent."
                 }
               }
             }

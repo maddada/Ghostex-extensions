@@ -17,7 +17,7 @@ const BUTTON_STYLES = new Set(["primary", "default"]);
 const IDENT = /^[A-Za-z0-9._-]{1,64}$/;
 const REF_PART = /^[A-Za-z0-9_-]{1,64}$/;
 const TABLER = /^[a-z0-9-]{1,64}$/;
-const ACTION_PERMISSIONS = { openProject: "sessions.open", focusSession: "sessions.open", newAgent: "agents.start" };
+const ACTION_PERMISSIONS = { openProject: "sessions.open", focusSession: "sessions.open", newAgent: "agents.start", messageCoordinator: "sessions.open" };
 
 const KEYS = {
   document: ["$schema", "schema", "title", "tabs", "blocks", "badge"],
@@ -39,6 +39,7 @@ const KEYS = {
   button: ["id", "title", "icon", "style", "action"],
   menuItem: ["title", "icon", "action"],
   newAgent: ["project", "draft", "agent"],
+  messageCoordinator: ["project", "draft"],
   extensionTarget: ["name", "data"],
 };
 
@@ -81,7 +82,7 @@ export function validatePanelDocument(document, { permissions = new Set(), panel
   };
   const action = (value, at) => {
     if (!isObject(value) || Object.keys(value).length !== 1) {
-      fail(`${at} must have exactly one of openProject, focusSession, newAgent, openUrl, openView, extension`);
+      fail(`${at} must have exactly one of openProject, focusSession, newAgent, messageCoordinator, openUrl, openView, extension`);
       return;
     }
     const [kind, target] = Object.entries(value)[0];
@@ -103,6 +104,17 @@ export function validatePanelDocument(document, { permissions = new Set(), panel
           fail(`${at}/newAgent/draft must be a string of at most ${TEXT_MAX} characters`);
         }
         if (target.agent !== undefined) ident(target.agent, `${at}/newAgent/agent`);
+        break;
+      case "messageCoordinator":
+        if (!isObject(target)) {
+          fail(`${at}/messageCoordinator must be an object`);
+          break;
+        }
+        only(target, KEYS.messageCoordinator, `${at}/messageCoordinator`);
+        label(target.project, `${at}/messageCoordinator/project`);
+        if (typeof target.draft !== "string" || target.draft.trim().length === 0 || [...target.draft].length > TEXT_MAX) {
+          fail(`${at}/messageCoordinator/draft must be a non-empty string of at most ${TEXT_MAX} characters`);
+        }
         break;
       case "openUrl": {
         let url;
