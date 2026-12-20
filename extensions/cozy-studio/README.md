@@ -81,7 +81,7 @@ uses the `cozy-studio-mcp` skill and asks before it changes anything.
 
 | Block | What it shows |
 | --- | --- |
-| Status | Version, Agent access level and what it lets agents do, ChatGPT sign-in, free space on the Library's disk (yellow below 10 GB, red below 2 GB) and the database. |
+| Status | Version, Agent access level and what it lets agents do, ChatGPT usage, free space on the Library's disk (yellow below 10 GB, red below 2 GB) and the database. |
 | Updates | New commits or the new version, **Check for updates** and **Update and restart**. See [Updating Studio](#updating-studio). |
 | ComfyUI | Its state, **Open**, **Start** and **Stop**. See [ComfyUI](#comfyui). |
 | Extensions | Only those that need you. See [Extensions](#extensions). |
@@ -256,8 +256,7 @@ every 10 minutes, about 1 KB each. With a Studio newer than 0.3.0, ComfyUI's
 state (`GET /api/comfy/server`, under 1 KB) every 2 minutes, every 5 seconds
 while ComfyUI starts, with the launcher's tool names
 (`GET /api/mcp/extension-tools`); code extensions
-(`GET /api/ext-host/extensions`) every 10 minutes. With the ChatGPT usage unknown, `studio_status` also reads its sign-in state
-(`GET /api/auth/codex`; only the state is used). These are plain HTTP, which
+(`GET /api/ext-host/extensions`) every 10 minutes. These are plain HTTP, which
 does not check Agent access, so the extension skips them while Agent access is
 off. Installed style packs (`studio_extensions`) are read every 10 minutes, and
 published versions (`studio_available_extensions`, which makes Studio ask

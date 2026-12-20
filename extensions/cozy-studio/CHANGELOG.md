@@ -15,7 +15,8 @@
 - Providers Studio paused until you sign in again show on the Jobs tab and in
   the Cozy Studio row.
 - Antigravity's quota shows on the Jobs tab when Studio can read it.
-- A signed-out ChatGPT says so, and the Studio row no longer says "Up to date"
+- ComfyUI shows only the host and port. Links omit credentials, queries and fragments.
+- The Studio row no longer says "Up to date"
   when Studio could not check for updates.
 - With a Studio newer than 0.3.0, Restart anyway with jobs in flight uses
   Studio's own restart, which requeues them, and Updates links each release's

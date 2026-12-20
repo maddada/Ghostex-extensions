@@ -329,11 +329,6 @@ async function syncStatus() {
     chatgptUsage: missing.has("usage.chatgpt") ? (before?.chatgptUsage ?? null) : providerUsage(status, "chatgpt"),
     antigravityUsage: missing.has("usage.antigravity") ? (before?.antigravityUsage ?? null) : providerUsage(status, "antigravity"),
   };
-  // Without a sign-in Studio has no usage to report: say that instead. Only the state is read.
-  if (state.status.chatgptUsage?.state === "unknown") {
-    const session = await newerRead("/api/auth/codex");
-    state.status.chatgptUsage.signedOut = session?.status === "logged_out";
-  }
   for (const workspace of state.status.unorganized?.workspaces ?? []) state.workspaceNames.set(workspace.id, workspace.name);
   if (status.jobs && state.api === "summary") state.jobs = status.jobs;
   state.agentsGranted = true;
@@ -1887,9 +1882,7 @@ function studioBlock() {
     });
   }
   const usage = status.chatgptUsage;
-  if (usage?.signedOut) {
-    items.push({ id: "chatgpt", icon: "message-chatbot", dot: "yellow", title: "ChatGPT", subtitle: "Not signed in. Sign in in Studio Settings.", action: studioLink() });
-  } else if (usage) {
+  if (usage) {
     items.push({
       id: "chatgpt",
       icon: "message-chatbot",
@@ -1941,10 +1934,14 @@ const providerName = (id) => PROVIDERS[id] ?? label(id, "Provider");
 /** Providers Studio paused until the user signs in again. */
 const pausedProviders = () => Object.entries(state.workers?.paused ?? {});
 
-/** A link to ComfyUI: Studio's own view of it, or its address when it forbids framing. */
-function comfyLink(server) {
-  if (server.frameable !== false) return { openUrl: `${ui ?? studio}/#comfy` };
-  return /^(https:\/\/|http:\/\/(localhost|127\.[0-9.]+|\[::1\])([:/?#]|$))/.test(server.url) ? { openUrl: server.url } : studioLink();
+/** Show only the host. Never forward credentials, queries or fragments from Studio. */
+function comfyAddress(raw) {
+  if (typeof raw !== "string" || !URL.canParse(raw)) return null;
+  const url = new URL(raw);
+  const local = url.hostname === "localhost" || url.hostname === "[::1]" || /^127(?:[.]\d{1,3}){3}$/.test(url.hostname);
+  if (url.protocol !== "https:" && !(local && url.protocol === "http:")) return null;
+  url.username = url.password = url.search = url.hash = "";
+  return url;
 }
 
 /** ComfyUI as Studio reports it (after 0.3.0): its state first, then what fixes it. */
@@ -1965,14 +1962,16 @@ function comfyBlocks() {
     Object.assign(row, { dot: "blue", trailing: "Stopping", subtitle: "Studio is closing it." });
   } else if (server) {
     const own = !!server.handle;
-    const address = server.url.replace(/^https?:\/\//, "").replace(/\/$/, "");
+    const url = comfyAddress(server.url);
+    const address = url?.host;
+    const open = server.frameable !== false ? { openUrl: `${ui ?? studio}/#comfy` } : url ? { openUrl: url.href } : studioLink();
     Object.assign(row, {
       dot: "green",
       trailing: "Running",
       subtitle: [server.version && `v${server.version}`, address, own && typeof server.idle === "number" && `stops after ${server.idle} min idle`].filter(Boolean).join(" · "),
-      action: comfyLink(server),
+      action: open,
     });
-    buttons.push({ title: "Open ComfyUI", icon: "external-link", action: comfyLink(server) });
+    buttons.push({ title: "Open ComfyUI", icon: "external-link", action: open });
     if (own && tools.stop && full) buttons.push({ title: "Stop ComfyUI", icon: "player-stop", action: { extension: "comfy-stop" } });
     if (!own) row.subtitle = `${row.subtitle} · started outside Studio`;
     else if (tools.stop && !full) row.subtitle = `${row.subtitle} · ${needsAccess}`;
