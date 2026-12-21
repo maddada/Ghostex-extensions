@@ -122,7 +122,7 @@
       "description": "<projectId>:<sessionId>"
     },
     "action": {
-      "description": "What a tap does. openProject, focusSession and messageCoordinator need sessions.open, newAgent needs agents.start; extension goes back to the extension as a panelAction event. Ghostex older than messageCoordinator leaves out a panel that uses it.",
+      "description": "What a tap does. openProject, focusSession and draft messageCoordinator need sessions.open. Sending a coordinator message requires coordinators.message, newAgent needs agents.start; extension goes back to the extension as a panelAction event. Ghostex older than messageCoordinator leaves out a panel that uses it.",
       "oneOf": [
         {
           "type": "object",
@@ -192,7 +192,7 @@
                 "project",
                 "draft"
               ],
-              "description": "Opens the project's main coordinator with draft added after what its chat box holds, not sent. Refused with a notice when the project has no coordinator.",
+              "description": "Opens a draft with the project's main coordinator by default. Refused with a notice when the project has no coordinator.",
               "properties": {
                 "project": {
                   "$ref": "#/$defs/label",
@@ -202,7 +202,12 @@
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 4000,
-                  "description": "Added to the coordinator's chat box, not sent."
+                  "description": "The full text of the draft or message."
+                },
+                "submit": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "Show the project and full text beside Send review. A click sends with coordinators.message. With only sessions.open it opens a draft."
                 }
               }
             }

@@ -31,6 +31,12 @@ extensions/<extension-id>/
 - `schemas/ghostex-extension.schema.json` is the canonical manifest schema.
 - `schemas/ghostex-sidebar-panel.schema.json` is the panel document a sidebar
   extension sends; Ghostex draws it in the sidebar or a side panel.
+  In Ghostex 14.0.0 and later, a panel action such as
+  `{"messageCoordinator":{"project":"~/dev/app","draft":"Review #12","submit":true}}`
+  shows the project and message beside **Send review**. Declare `coordinators.message`
+  for one-click sending to the project's main coordinator. A refresh never sends.
+  Declare `sessions.open` too for a draft fallback on older clients or when sending
+  is disabled. Omit `submit` to always open a draft.
 - `templates/` contains complete starting points for static web, command-server,
   terminal-pane, sidebar and script extensions.
 - `tooling/new-extension.mjs` creates an extension from a template and sets its

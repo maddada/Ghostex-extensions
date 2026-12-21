@@ -39,7 +39,7 @@ const KEYS = {
   button: ["id", "title", "icon", "style", "action"],
   menuItem: ["title", "icon", "action"],
   newAgent: ["project", "draft", "agent"],
-  messageCoordinator: ["project", "draft"],
+  messageCoordinator: ["project", "draft", "submit"],
   extensionTarget: ["name", "data"],
 };
 
@@ -110,6 +110,9 @@ export function validatePanelDocument(document, { permissions = new Set(), panel
           fail(`${at}/messageCoordinator must be an object`);
           break;
         }
+        if (target.submit !== undefined && typeof target.submit !== "boolean") {
+          fail(`${at}/messageCoordinator/submit must be a boolean`);
+        }
         only(target, KEYS.messageCoordinator, `${at}/messageCoordinator`);
         label(target.project, `${at}/messageCoordinator/project`);
         if (typeof target.draft !== "string" || target.draft.trim().length === 0 || [...target.draft].length > TEXT_MAX) {
@@ -147,7 +150,9 @@ export function validatePanelDocument(document, { permissions = new Set(), panel
         fail(`${at} has an unknown action ${JSON.stringify(kind)}`);
         return;
     }
-    const needs = ACTION_PERMISSIONS[kind];
+    const needs = kind === "messageCoordinator" && target?.submit === true && !permissions.has("sessions.open")
+      ? "coordinators.message"
+      : ACTION_PERMISSIONS[kind];
     if (needs && !permissions.has(needs)) {
       fail(`${at} needs the ${needs} permission, which the extension doesn't declare`);
     }

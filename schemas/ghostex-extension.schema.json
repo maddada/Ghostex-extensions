@@ -102,6 +102,7 @@
               "agents.start",
               "agents.message",
               "sessions.message",
+              "coordinators.message",
               "agents.note",
               "composer.read",
               "composer.write",
@@ -109,7 +110,7 @@
               "chat.read"
             ]
           },
-          "description": "Host capabilities requested by the extension and shown for install consent. projects.read, sessions.read, sessions.open, agents.start, agents.message (an agent may message the extension about its own thread) sessions.message (after a tap on a thread's panel, the extension may send that thread one short message) and agents.note (its agentNote joins the note ordinary agent sessions get when they start) are the scoped permissions of sidebar extensions: they reach only the extension API (/api/ext/v1) and the panel actions Ghostex runs. composer.read, composer.write, ai.quick and chat.read belong to script extensions only (see scriptExtension)."
+          "description": "Host capabilities requested by the extension and shown for install consent. projects.read, sessions.read, sessions.open, agents.start, agents.message (an agent may message the extension about its own thread) sessions.message (after a tap on a thread's panel, the extension may send that thread one short message), coordinators.message (a click on Send review sends the displayed text to the named project's main coordinator) and agents.note (its agentNote joins the note ordinary agent sessions get when they start) are the scoped permissions of sidebar extensions: they reach only the extension API (/api/ext/v1) and the panel actions Ghostex runs. composer.read, composer.write, ai.quick and chat.read belong to script extensions only (see scriptExtension)."
         },
         "scope": {
           "enum": [

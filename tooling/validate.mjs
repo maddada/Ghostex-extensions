@@ -25,6 +25,7 @@ const PERMISSIONS = new Set([
   "agents.start",
   "agents.message",
   "sessions.message",
+  "coordinators.message",
   "agents.note",
   ...SCRIPT_PERMISSIONS,
 ]);
