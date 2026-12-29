@@ -7,7 +7,7 @@ import { lookup } from "node:dns/promises";
 import { randomInt } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { androidSdk, listDevices, run } from "./android.mjs";
+import { androidSdk, listDevices, restartAdbServer, run } from "./android.mjs";
 
 const CONNECT = "_adb-tls-connect._tcp";
 const PAIRING = "_adb-tls-pairing._tcp";
@@ -45,7 +45,7 @@ function browse(type) {
     const lines = (buf += d).split("\n");
     buf = lines.pop();
     for (const line of lines) {
-      // 23:12:53.096  Add        3  14 local.               _adb-tls-connect._tcp. adb-RR2X600937R-tQpy30
+      // 23:12:53.096  Add        3  14 local.               _adb-tls-connect._tcp. adb-SERIAL-A-xxxxxx
       const m = line.match(/^\S+\s+(Add|Rmv)\s+\d+\s+(\d+)\s+\S+\s+\S+\s+(.+?)\s*$/);
       if (!m) continue;
       const [, op, iface, name] = m;
@@ -111,7 +111,8 @@ const knownHosts = () => readFile(join(process.env.ANDROID_USER_HOME ?? join(hom
 
 /** adb names a Wi-Fi phone `ip:port` (adb connect) or `<service name>._adb-tls-connect._tcp` (adb's mDNS). */
 const matches = (serial, name, address) => serial === address || (!!name && serial.startsWith(`${name}.`));
-const serialOf = (devices, name, address) => devices.find((d) => d.state === "device" && matches(d.serial, name, address))?.serial ?? null;
+const serialOf = (devices, name, address) =>
+  devices.find((d) => d.state === "device" && [d.serial, ...(d.aliases ?? [])].some((s) => matches(s, name, address)))?.serial ?? null;
 
 // ---- pair and connect --------------------------------------------------------------
 
@@ -160,7 +161,7 @@ async function connectPaired(guid) {
 export async function connectPhone({ name, address, code }) {
   try {
     if (code != null && !/^\d{6}$/.test(code)) throw new Error("The pairing code has 6 digits.");
-    if (address != null && !/^[\w.][\w.-]*:\d{1,5}$/.test(address)) throw new Error("Type the address as ip:port, such as 192.168.1.20:37123.");
+    if (address != null && !/^[\w.][\w.-]*:\d{1,5}$/.test(address)) throw new Error("Type the address as ip:port, such as 192.0.2.20:37123.");
     if (name != null) {
       const s = (await found()).find((x) => x.name === name && x.type === (code ? PAIRING : CONNECT));
       if (!s) throw new Error(`${name} is no longer on the network.`);
@@ -175,11 +176,7 @@ export async function connectPhone({ name, address, code }) {
 
 /** Only from a user click: restarts the adb server (it then inherits the Local Network permission), then reconnects phones now. */
 export async function restartAdb() {
-  const { adb } = await androidSdk();
-  if (!adb) throw new Error("adb not found (set ANDROID_HOME)");
-  await run(adb, ["kill-server"]); // fails harmlessly when no server runs
-  const r = await run(adb, ["start-server"], 30000);
-  if (!r.ok) throw new Error(`adb start-server failed: ${r.stderr || r.stdout || "no answer"}`);
+  await restartAdbServer();
   retryAfter.clear();
   await reconnectDropped().catch(() => {});
 }

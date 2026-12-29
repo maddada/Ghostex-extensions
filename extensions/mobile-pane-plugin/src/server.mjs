@@ -2,17 +2,17 @@
 import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { readFile, writeFile, mkdir } from "node:fs/promises";
-import { join, dirname } from "node:path";
+import { readFile, realpath, stat, writeFile, mkdir } from "node:fs/promises";
+import { join, dirname, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { acceptWebSocket } from "./ws.mjs";
-import { androidSdk, defaultDataDir, listDevices, listAvds, startAvd, stopAvd, run, startScrcpy, rotatePhone, CONTROL_RESET_VIDEO } from "./android.mjs";
+import { androidSdk, defaultDataDir, listDevices, listAvds, startAvd, stopAvd, run, startScrcpy, rotatePhone, deviceLockId, CONTROL_RESET_VIDEO } from "./android.mjs";
 import { listSims, bootSim, shutdownSim, startSimStream, ALLOWED_INPUT_TAGS } from "./ios.mjs";
 import { grpcEndpoint, startGrpcStream } from "./emulator-grpc.mjs";
 import { wifiState, connectPhone, startQr, cancelQr, restartAdb } from "./wifi.mjs";
 import { detectProject, listVariants, recentProjects, rememberProject } from "./project.mjs";
-import { startRun, stopRun, reloadRun, runState, installFlutter, deviceInRun } from "./runner.mjs";
-import { sweep } from "./device-lock.mjs";
+import { startRun, stopRun, reloadRun, runState, installFlutter, deviceInRun, runPanePath } from "./runner.mjs";
+import { holders, projectOf, sweep } from "./device-lock.mjs";
 import { forgetStarted, getSettings, markStarted, markUsed, saveSettings, shutdownFor } from "./idle-shutdown.mjs";
 
 const port = Number.parseInt(process.argv[2] ?? "", 10);
@@ -56,6 +56,13 @@ const MAX_BUFFERED = 2 << 20;
 // Control message types a viewer may send (see public/control.js); everything else is dropped.
 const ALLOWED_CONTROL = new Set([0, 1, 2, 3, 9]);
 const MAX_CONTROL_BYTES = 256 * 1024;
+const RUN_SERIAL = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+function requestRunSerial(value) {
+  if (value === undefined) return { ok: true, serial: undefined };
+  if (typeof value !== "string" || !RUN_SERIAL.test(value.trim())) return { ok: false };
+  return { ok: true, serial: value.trim() };
+}
 
 // ---- shared Android streams ---------------------------------------------------
 // One device session serves every viewer of that device (a second pane, a remote viewer, Bench).
@@ -167,7 +174,7 @@ async function streamVideo(ws, url) {
     if (m?.type === "resetVideo") hub.requestKey();
     if (m?.type === "rotate") rotateDevice(serial, session), noteUse(serial);
   };
-  hub = await joinHub(`scrcpy:${serial}`, ws, (h) => {
+  hub = await joinHub(`scrcpy:${await deviceLockId(serial)}`, ws, (h) => {
     h.requestKey = () => h.session?.sendControl(CONTROL_RESET_VIDEO);
     // A new stream starts with config + keyframe by itself. Only a viewer joining a running stream
     // needs one asked for (and RESET_VIDEO before capture has started stops scrcpy-server).
@@ -410,6 +417,25 @@ function readBody(request) {
 const json = (response, status, body) =>
   response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body));
 
+async function resolveLockOwner(raw) {
+  if (!raw || raw.length > 4096 || raw.includes("\0") || !isAbsolute(raw) || raw.split("/").includes("..")) return null;
+  try {
+    if (!(await stat(raw)).isDirectory()) return null;
+    const path = await realpath(raw);
+    // Pane identifies by project path, never by the server process's session env.
+    return { owner: await projectOf(path, { session: null }), path };
+  } catch {
+    return null;
+  }
+}
+
+async function listLocks(pathParam) {
+  const resolved = await resolveLockOwner(pathParam);
+  const locks = Object.fromEntries(Object.entries(await holders(DATA_DIR, resolved?.owner ?? null)).filter(([, lock]) => lock.project !== "(idle sweep)"));
+  if (resolved) for (const [serial, lock] of Object.entries(locks)) if (runPanePath(serial) === resolved.path) lock.mine = true;
+  return locks;
+}
+
 const server = createServer(async (request, response) => {
   const url = new URL(request.url, "http://127.0.0.1");
   if (!ALLOWED_HOSTS.has(request.headers.host)) return json(response, 403, { error: "forbidden host" });
@@ -418,6 +444,10 @@ const server = createServer(async (request, response) => {
   try {
     if (url.pathname === "/health") return json(response, 200, { ok: true });
     if (url.pathname === "/devices") return json(response, 200, await listDevices());
+    if (url.pathname === "/locks" && request.method === "GET") {
+      if (request.headers.origin && !ALLOWED_ORIGINS.has(request.headers.origin)) return json(response, 403, { error: "forbidden origin" });
+      return json(response, 200, await listLocks(url.searchParams.get("path")));
+    }
     if (url.pathname === "/avds") return json(response, 200, await listAvds());
     if (url.pathname === "/sims") return json(response, 200, await listSims());
     if (url.pathname === "/sims/boot" && request.method === "POST") {
@@ -516,7 +546,9 @@ const server = createServer(async (request, response) => {
         return json(response, 400, { error: "Invalid JSON body" });
       }
       if (typeof body?.path !== "string" || !body.path) return json(response, 400, { error: "Missing project path" });
-      await stopRun(body.path);
+      const requested = requestRunSerial(body?.serial);
+      if (!requested.ok) return json(response, 400, { error: "Missing or invalid device serial" });
+      await stopRun({ path: body.path, serial: requested.serial });
       return json(response, 200, { ok: true });
     }
     if (url.pathname === "/run/reload" && request.method === "POST") {
@@ -528,7 +560,9 @@ const server = createServer(async (request, response) => {
       }
       if (typeof body?.path !== "string" || !body.path) return json(response, 400, { error: "Missing project path" });
       try {
-        await reloadRun(body.path, Boolean(body?.full));
+        const requested = requestRunSerial(body?.serial);
+        if (!requested.ok) return json(response, 400, { error: "Missing or invalid device serial" });
+        await reloadRun({ path: body.path, serial: requested.serial }, Boolean(body?.full));
         return json(response, 200, { ok: true });
       } catch (err) {
         return json(response, 400, { error: err.message });
@@ -536,7 +570,9 @@ const server = createServer(async (request, response) => {
     }
     if (url.pathname === "/run/state") {
       const since = Number(url.searchParams.get("since")) || 0;
-      return json(response, 200, runState(url.searchParams.get("path"), since));
+      const requested = requestRunSerial(url.searchParams.has("serial") ? url.searchParams.get("serial") : undefined);
+      if (!requested.ok) return json(response, 400, { error: "Missing or invalid device serial" });
+      return json(response, 200, runState({ path: url.searchParams.get("path") ?? undefined, serial: requested.serial }, since));
     }
     if (url.pathname === "/run/install-flutter" && request.method === "POST") {
       await mkdir(DATA_DIR, { recursive: true });

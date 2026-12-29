@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.10.0] - {PR_MERGE_DATE}
+
+- A project can use two devices at once, shown side by side with their own buttons: automatically when the project holds two, or with **Tampilkan di samping** in the device menu.
+- Turns between projects: two projects can use different physical phones at the same time, emulators and Simulators are used by one project at a time, and a third device for a project is refused. A phone connected over USB and Wi-Fi, or listed both by IP address and by its mDNS name, counts as one device and is shown once. Locks end on `release` or after 3 minutes without an action; a third device is refused, not queued.
+- A device another project holds is no longer shown; the device menu marks it **Dipakai <project>**.
+- Run keeps a job, log, Stop and hot reload per device, so two devices can run at once, and an app still running keeps its device lock. The Run panel is hidden while two devices are showing. Run works on Android phones and emulators only; it cannot run on an iOS Simulator yet.
+- Agent actions without `device` use the device your project already holds, or the only free one. A name matching several devices is now an error, and `release` works for a disconnected device.
+- **Restart adb** is always at the bottom of **Devices**, asks to confirm when it would disconnect a device or a Run, and holds other adb calls until the new server answers so they no longer race the restart.
+- Agent `tap`, `swipe`, `type`, `key`, `install` and `launch` no longer hang after a `cd` out of the project folder: the agent session keeps its own device lock. A device busy with another project now fails after 60 seconds by default (was 10 minutes; `wait` still raises it), and adb, `simctl` and serve-sim calls that stop answering fail with a timeout message.
+
+## [0.9.12] - {PR_MERGE_DATE}
+
+- The agent `swipe` crash from assigning to a `const` (patched only in the installed copy) is now fixed in `src/` too, so reinstalling does not bring it back. Note: on Ghostex 14.3.0 the view only starts its server in Classic; in Ghostex Flow the server never starts (Ghostex bug, not this extension).
+
 ## [0.9.11] - {PR_MERGE_DATE}
 
 - Colors match the current Ghostex dark slate theme: in dark mode the stage, header, status strip

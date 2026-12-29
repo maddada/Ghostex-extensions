@@ -79,7 +79,7 @@ export async function shutdownSim(udid) {
 async function ensureHelper(udid) {
   const cached = helpers.get(udid);
   if (cached) {
-    const ok = await fetch(`${cached.url}/helper/${udid}/health`).then((r) => r.ok, () => false);
+    const ok = await fetch(`${cached.url}/helper/${udid}/health`, { signal: AbortSignal.timeout(5000) }).then((r) => r.ok, () => false);
     if (ok) return cached;
     helpers.delete(udid);
   }
@@ -96,8 +96,12 @@ export async function simInput(udid, frames) {
   const helper = await ensureHelper(udid);
   const ws = new WebSocket(`ws://127.0.0.1:${helper.port}/helper/${udid}/ws`);
   await new Promise((resolve, reject) => {
-    ws.onopen = resolve;
-    ws.onerror = () => reject(new Error("could not connect to the serve-sim helper"));
+    const timer = setTimeout(() => {
+      reject(new Error("the serve-sim helper did not answer in 10 s"));
+      ws.close();
+    }, 10000);
+    ws.onopen = () => resolve(clearTimeout(timer));
+    ws.onerror = () => reject((clearTimeout(timer), new Error("could not connect to the serve-sim helper")));
   });
   for (const f of frames) {
     if (typeof f === "number") await new Promise((r) => setTimeout(r, f));
@@ -110,15 +114,15 @@ export async function simInput(udid, frames) {
 /** Accessibility tree from the helper's /ax: [{ role, label, frame: {x, y, width, height} in points }] */
 export async function simAccessibility(udid) {
   const helper = await ensureHelper(udid);
-  const res = await fetch(`${helper.url}/helper/${udid}/ax`);
+  const res = await fetch(`${helper.url}/helper/${udid}/ax`, { signal: AbortSignal.timeout(30000) });
   if (!res.ok) throw new Error(`ax: HTTP ${res.status}`);
   return res.json();
 }
 
 export async function simPasteboard(udid, text) {
-  await new Promise((resolve) => {
-    const p = spawn("xcrun", ["simctl", "pbcopy", udid], { stdio: ["pipe", "ignore", "ignore"] });
-    p.on("close", resolve);
+  await new Promise((resolve, reject) => {
+    const p = spawn("xcrun", ["simctl", "pbcopy", udid], { stdio: ["pipe", "ignore", "ignore"], timeout: 10000 });
+    p.on("close", (_, signal) => (signal ? reject(new Error("simctl pbcopy timed out after 10 s")) : resolve()));
     p.on("error", resolve);
     p.stdin.end(text);
   });
