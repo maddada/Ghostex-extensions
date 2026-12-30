@@ -213,7 +213,8 @@ export async function deviceLockId(serial) {
   const { adb } = await androidSdk();
   if (!adb) return serial;
   const result = await run(adb, ["-s", serial, "shell", "getprop", "ro.serialno"], 5000);
-  const id = result.ok && result.stdout.trim() || serial;
+  const id = result.ok ? result.stdout.trim() : "";
+  if (!id) return serial;
   lockIds.set(serial, id);
   return id;
 }

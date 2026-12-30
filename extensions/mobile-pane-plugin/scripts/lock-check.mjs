@@ -52,9 +52,15 @@ await assert.rejects(acquire(dir, "emulator-5554", B, { ...fast, wait: 0.1 }), /
 // a cancelled wait gives up quietly
 assert.equal(await acquire(dir, "emulator-5554", B, { ...fast, cancelled: () => true }), false);
 
-// an emulator lock blocks another project even on a physical phone; two physical phones can be shared
-await assert.rejects(acquire(dir, "192.0.2.20:37123", B, { ...fast, wait: 0.1 }), /^Error: device 192\.0\.2\.20:37123 is busy: in use by project a since \d{4}-/);
+// different devices are independent across projects, including emulators; the same device stays exclusive
+assert.equal(await acquire(dir, "192.0.2.20:37123", B, fast), true);
+await release(dir, B);
 await release(dir, A);
+assert.equal(await acquire(dir, "emulator-5556", A, fast), true);
+assert.equal(await acquire(dir, "emulator-5558", B, fast), true);
+await assert.rejects(acquire(dir, "emulator-5558", A, { ...fast, wait: 0 }), /^Error: device emulator-5558 is busy: in use by project b since \d{4}-/);
+await release(dir, A);
+await release(dir, B);
 assert.equal(await acquire(dir, "192.0.2.10:37123", A, fast), true);
 assert.equal(await acquire(dir, "192.0.2.20:37123", B, fast), true);
 
@@ -111,49 +117,35 @@ assert.deepEqual(down.splice(0), []); // waiter
 assert.equal((await readdir(join(dir, "locks"))).includes("emulator-5556.json"), false); // the lock is freed for the waiter
 await unlink(join(dir, "locks", "emulator-5556.wait.1.x"));
 
-// ---- turn-taking rules, 2-device cap, races, heartbeat, sweep exemption, legacy locks ------------
+// ---- per-device locks, 2-device cap, races, heartbeat, sweep exemption, legacy locks ------------
 const PH1 = "192.0.2.10:37123", PH2 = "192.0.2.20:37123", PH3 = "SERIAL-C";
 const EMU1 = "emulator-5554", EMU2 = "emulator-5556", EMU3 = "emulator-5558";
 const SIM1 = "11111111-2222-3333-4444-555555555555";
 const C = { id: "/repo/c", name: "c" };
 const clear = async () => { await release(dir, A); await release(dir, B); await release(dir, C); };
 
-// Rule table: physical vs physical, physical vs emulator/simulator, emulator/simulator vs any, two phones vs any
+// Different devices, including emulators and Simulators, are independent across projects; one device stays exclusive
 await clear();
 assert.equal(await acquire(dir, PH1, A, { ...fast, wait: 0 }), true);
-assert.equal(await acquire(dir, PH2, B, { ...fast, wait: 0 }), true);
-assert.deepEqual(Object.keys(await holders(dir)).sort(), [PH1, PH2]);
-await release(dir, B);
-
+assert.equal(await acquire(dir, EMU1, B, { ...fast, wait: 0 }), true);
+assert.equal(await acquire(dir, SIM1, C, { ...fast, wait: 0 }), true);
+assert.deepEqual(Object.keys(await holders(dir)).sort(), [EMU1, PH1, SIM1].sort());
 await assert.rejects(acquire(dir, PH1, B, { ...fast, wait: 0 }), /device 192\.0\.2\.10:37123 is busy: in use by project a since \d{4}-/);
-await assert.rejects(acquire(dir, EMU1, B, { ...fast, wait: 0 }), /device emulator-5554 is busy: in use by project a since \d{4}-.*holding 192\.0\.2\.10:37123/);
-await assert.rejects(acquire(dir, SIM1, B, { ...fast, wait: 0 }), /device 11111111-2222-3333-4444-555555555555 is busy: in use by project a since \d{4}-.*holding 192\.0\.2\.10:37123/);
+await assert.rejects(acquire(dir, EMU1, A, { ...fast, wait: 0 }), /device emulator-5554 is busy: in use by project b since \d{4}-/);
+await assert.rejects(acquire(dir, SIM1, A, { ...fast, wait: 0 }), /device 11111111-2222-3333-4444-555555555555 is busy: in use by project c since \d{4}-/);
+await clear();
 
-// Waiting on an emulator while another project holds a phone succeeds as soon as the phone is released
-const waitEmu = acquire(dir, EMU1, B, fast);
-await new Promise((r) => setTimeout(r, 60));
-await release(dir, A, PH1);
-assert.equal(await waitEmu, true);
-assert.equal((await holders(dir))[EMU1].project, "b");
-await release(dir, B);
-
+// Two projects can each hold a different emulator at the same time
 assert.equal(await acquire(dir, EMU1, A, { ...fast, wait: 0 }), true);
-for (const dev of [PH2, EMU2, SIM1]) {
-  await assert.rejects(acquire(dir, dev, B, { ...fast, wait: 0 }), new RegExp(`device ${dev.replace(/\./g, "\\.")} is busy: in use by project a since \\d{4}-.*holding emulator-5554`));
-}
-await release(dir, A);
+assert.equal(await acquire(dir, EMU2, B, { ...fast, wait: 0 }), true);
+assert.equal((await holders(dir))[EMU1].project, "a");
+assert.equal((await holders(dir))[EMU2].project, "b");
+await clear();
 
-assert.equal(await acquire(dir, SIM1, A, { ...fast, wait: 0 }), true);
-for (const dev of [PH2, EMU1]) {
-  await assert.rejects(acquire(dir, dev, B, { ...fast, wait: 0 }), new RegExp(`is busy: in use by project a since \\d{4}-.*holding ${SIM1}`));
-}
-await release(dir, A);
-
+// A physical phone and a Simulator are independent too, but the same Simulator is exclusive
 assert.equal(await acquire(dir, PH1, A, { ...fast, wait: 0 }), true);
-assert.equal(await acquire(dir, PH2, A, { ...fast, wait: 0 }), true);
-for (const dev of [PH1, PH2, EMU1, SIM1]) {
-  await assert.rejects(acquire(dir, dev, B, { ...fast, wait: 0 }), /is busy: in use by project a since \d{4}-/);
-}
+assert.equal(await acquire(dir, SIM1, B, { ...fast, wait: 0 }), true);
+await assert.rejects(acquire(dir, SIM1, A, { ...fast, wait: 0 }), /is busy: in use by project b since \d{4}-/);
 await clear();
 
 // 2-device cap: 3rd device is rejected immediately without waiting; releasing one frees a slot
@@ -178,16 +170,15 @@ assert.equal((await holders(dir))[PH2].project, "a");
 await assert.rejects(acquire(dir, PH3, Aout, { ...fast, wait: 10 }), /^Error: this project already holds 2 devices:/);
 await clear();
 
-// Two-project races under the gate mutex
+// Two-project races under the gate mutex: different devices both win, the same device has one winner
 for (let i = 0; i < 10; i++) {
   const res = await Promise.allSettled([acquire(dir, EMU1, A, { ...fast, wait: 0 }), acquire(dir, EMU2, B, { ...fast, wait: 0 })]);
-  assert.equal(res.filter((r) => r.status === "fulfilled").length, 1);
-  assert.equal(res.filter((r) => r.status === "rejected" && /is busy/.test(r.reason.message)).length, 1);
-  assert.equal(Object.keys(await holders(dir)).length, 1);
+  assert.equal(res.filter((r) => r.status === "fulfilled").length, 2);
+  assert.deepEqual(Object.keys(await holders(dir)).sort(), [EMU1, EMU2]);
   await clear();
 }
 for (let i = 0; i < 10; i++) {
-  const res = await Promise.allSettled([acquire(dir, PH1, A, { ...fast, wait: 0 }), acquire(dir, EMU1, B, { ...fast, wait: 0 })]);
+  const res = await Promise.allSettled([acquire(dir, EMU1, A, { ...fast, wait: 0 }), acquire(dir, EMU1, B, { ...fast, wait: 0 })]);
   assert.equal(res.filter((r) => r.status === "fulfilled").length, 1);
   assert.equal(res.filter((r) => r.status === "rejected" && /is busy/.test(r.reason.message)).length, 1);
   assert.equal(Object.keys(await holders(dir)).length, 1);
@@ -262,21 +253,21 @@ await writeFile(lockPath(EMU1), JSON.stringify({ device: EMU1, project: { id: "/
 await writeFile(lockPath(EMU2), JSON.stringify({ device: EMU2, project: { id: "/repo/b", name: "b" }, session: "sb", since, used: now }));
 assert.equal(await acquire(dir, EMU1, A, { ...fast, wait: 0 }), true);
 assert.equal(await acquire(dir, EMU2, B, { ...fast, wait: 0 }), true);
-await assert.rejects(acquire(dir, PH1, A, { ...fast, wait: 0 }), /is busy: in use by project b since \d{4}-/);
-await assert.rejects(acquire(dir, EMU3, A, { ...fast, wait: 0 }), /is busy: in use by project b since \d{4}-/);
-await assert.rejects(acquire(dir, PH1, B, { ...fast, wait: 0 }), /is busy: in use by project a since \d{4}-/);
-await assert.rejects(acquire(dir, PH1, C, { ...fast, wait: 0 }), /is busy: in use by project (a|b) since \d{4}-/);
+assert.equal(await acquire(dir, EMU3, C, { ...fast, wait: 0 }), true);
+await assert.rejects(acquire(dir, EMU1, C, { ...fast, wait: 0 }), /is busy: in use by project a since \d{4}-/);
+await assert.rejects(acquire(dir, EMU2, C, { ...fast, wait: 0 }), /is busy: in use by project b since \d{4}-/);
 await release(dir, B, EMU2);
-await assert.rejects(acquire(dir, EMU2, B, { ...fast, wait: 0 }), /is busy: in use by project a since \d{4}-/);
-assert.equal(await acquire(dir, EMU2, A, { ...fast, wait: 0 }), true);
+assert.equal(await acquire(dir, EMU2, B, { ...fast, wait: 0 }), true);
+await assert.rejects(acquire(dir, EMU2, A, { ...fast, wait: 0 }), /is busy: in use by project b since \d{4}-/);
 await clear();
 
-// Wi-Fi aliases share the hardware lock id; a failed getprop keeps its first id stable.
+// Wi-Fi aliases share the hardware lock id; a failed getprop is not cached, a successful one is.
 const { deviceLockId } = await import("../src/android.mjs");
 assert.equal(await deviceLockId("alias-usb"), "PHONE-REAL");
 assert.equal(await deviceLockId("alias-wifi"), "PHONE-REAL");
 assert.equal(await deviceLockId("transient"), "transient");
-assert.equal(await deviceLockId("transient"), "transient");
+assert.equal(await deviceLockId("transient"), "PHONE-REAL");
+assert.equal(await deviceLockId("transient"), "PHONE-REAL");
 
 // A Run heartbeat touches only its own lock; agent release leaves Run locks for Stop to clear.
 await clear();

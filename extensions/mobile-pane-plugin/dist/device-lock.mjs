@@ -17,7 +17,6 @@ const dirOf = (dataDir) => join(dataDir, "locks");
 const fileOf = (dataDir, device) => join(dirOf(dataDir), `${String(device).replace(/[^\w.-]/g, "_")}.json`);
 const gateOf = (dataDir) => join(dirOf(dataDir), ".gate");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const isPhysical = (id) => !/^emulator-\d+$/.test(id) && !/^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$/i.test(id);
 const SWEEPER = { id: "(idle sweep)", name: "idle sweep" };
 const isSweeper = (o) => o?.id === SWEEPER.id;
 
@@ -184,7 +183,6 @@ async function take(dataDir, device, owner, marker, { wait = WAIT_S, onWait, can
 
       const effective = effectiveOwner(locks, owner);
       const myLocks = locks.filter((l) => !isSweeper(l.project) && mine(l, effective));
-      const otherLocks = locks.filter((l) => !isSweeper(l.project) && !mine(l, effective));
 
       if (current && !isSweeper(current.project) && mine(current, effective)) {
         const sessions = [...new Set([...(current.sessions ?? []), ...(current.session ? [current.session] : []), ...(effective.session ? [effective.session] : [])])];
@@ -197,10 +195,6 @@ async function take(dataDir, device, owner, marker, { wait = WAIT_S, onWait, can
         return { error: `this project already holds ${myLocks.length} devices: ${held}; release one first` };
       }
       if (current) return { busy: current, caller: effective.name };
-      if (otherLocks.length && (!isPhysical(device) || otherLocks.some((l) => !isPhysical(l.device)))) {
-        const blocker = otherLocks.find((l) => !isPhysical(l.device)) ?? otherLocks[0];
-        return { busy: blocker, caller: effective.name };
-      }
 
       await unlink(fileOf(dataDir, device)).catch(() => {});
       if (!(await create(dataDir, device, effective, new Date(now).toISOString(), now, serial, runLock))) return { retry: true };
@@ -214,7 +208,7 @@ async function take(dataDir, device, owner, marker, { wait = WAIT_S, onWait, can
     if (cancelled?.()) return false;
     const { busy: lock, caller } = attempt;
     if (Date.now() >= deadline) {
-      const detail = lock.device === device ? `waited ${limit} s` : `holding ${lock.device}; waited ${limit} s`;
+      const detail = `waited ${limit} s`;
       throw new Error(`device ${device} is busy: in use by project ${lock.project.name} since ${lock.since} (${detail}; this call is from ${caller})`);
     }
     await writeFile(marker, ""); // "someone waits": the owner's release keeps the device running

@@ -36,11 +36,9 @@ Agent actions that change a device (`tap`, `swipe`, `type`, `key`, `install`, `l
 Run panel lock it for their project:
 
 - A project can hold up to two devices. A third is refused.
-- Physical phones can be shared out: while one project holds a phone, another project can use a
-  different phone. The same phone over USB and Wi-Fi, or listed both by IP address and by its
-  mDNS name, counts as one device and is shown once.
-- Emulators and Simulators take turns: while a project holds one, other projects wait whatever
-  device they ask for, and one cannot be taken while another project holds any device.
+- Different projects can use different devices at the same time, including emulators and
+  Simulators. The same device is exclusive to one project. A phone over USB and Wi-Fi, or listed
+  both by IP address and by its mDNS name, counts as one device and is shown once.
 - A busy device makes an agent wait 60 seconds (`"wait"` raises it, up to 600) and Run up to
   10 minutes.
 - A lock ends with the agent's `release`, when a Run ends, or after 3 minutes without an action.
@@ -50,10 +48,10 @@ Run panel lock it for their project:
 In the view:
 
 - When your project holds two devices, both appear side by side, each with its own buttons. Or
-  choose **Tampilkan di samping** on a second device in the device menu; **Tutup slot** closes
+  choose **Show beside** on a second device in the device menu; **Close slot** closes
   one, and the pair is remembered. While the project holds both, the view goes back to two.
-- A device another project holds is not shown; the device menu lists it as **Dipakai
-  <project>** and it cannot be picked.
+- A device another project holds stays in the list, marked **In use by <project>**, and cannot
+  be picked.
 - With two devices showing, the Run panel, the ⋯ menu and the status strip are hidden. Close a
   slot to get them back.
 - The Run panel keeps one job, log, **Stop** and hot reload per device: start a run on one

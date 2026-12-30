@@ -432,6 +432,7 @@ async function resolveLockOwner(raw) {
 async function listLocks(pathParam) {
   const resolved = await resolveLockOwner(pathParam);
   const locks = Object.fromEntries(Object.entries(await holders(DATA_DIR, resolved?.owner ?? null)).filter(([, lock]) => lock.project !== "(idle sweep)"));
+  for (const lock of Object.values(locks)) lock.mine = Boolean(lock.mine);
   if (resolved) for (const [serial, lock] of Object.entries(locks)) if (runPanePath(serial) === resolved.path) lock.mine = true;
   return locks;
 }
