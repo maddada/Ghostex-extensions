@@ -256,9 +256,21 @@ export function drawsNothing(entry) {
 }
 
 // A script extension (kind "script": JavaScript gxserver runs for the chat box) is read only by a
-// Ghostex with chat extensions, so it goes in catalog-v4.json alone.
+// Ghostex with chat extensions, so it goes in catalog-v4.json and newer alone.
 export function isScript(entry) {
   return entry.kind === 'script';
+}
+
+const SIDEBAR_PAGE_PERMISSIONS = new Set(['spaces.read', 'inbox.read', 'usage.read', 'sessions.manage']);
+
+// What came with sidebars of one's own (`sidebar.page`, `allowedHosts` and their permissions) is
+// read only by a Ghostex that has them, so such an extension goes in catalog-v5.json alone.
+export function usesSidebarPage(entry) {
+  return (
+    entry.sidebar?.page !== undefined ||
+    entry.allowedHosts !== undefined ||
+    (entry.permissions ?? []).some((permission) => SIDEBAR_PAGE_PERMISSIONS.has(permission))
+  );
 }
 
 // catalog-v2.json's entry for an extension that draws nothing: the version at its pinned commit
@@ -352,18 +364,21 @@ export function buildCatalog() {
   const mergeDate = resolveMergeDate();
   rmSync(outputRoot, { force: true, recursive: true });
   mkdirSync(outputRoot, { recursive: true });
-  // Four catalogs go to the rolling store release, for what each Ghostex can read. Every Ghostex
+  // Five catalogs go to the rolling store release, for what each Ghostex can read. Every Ghostex
   // reads its catalog in one piece and rejects all of it when one entry has a kind it doesn't know.
   // - catalog.json, for 11.7 and older: no sidebar or script extensions.
   // - catalog-v2.json, for 11.8.0 to 11.11.0: sidebar extensions, but an extension that draws
   //   nothing is built from its pinned commit (tooling/v2-pins.json). No script extensions.
   // - catalog-v3.json, for 11.12 up to the Ghostex before chat extensions: every extension at its
   //   newest except script extensions.
-  // - catalog-v4.json (gxserver's DEFAULT_EXTENSIONS_CATALOG_URL from chat extensions on): every
+  // - catalog-v4.json, from chat extensions up to the Ghostex before sidebar pages: every extension
+  //   at its newest except those with a sidebar page.
+  // - catalog-v5.json (gxserver's DEFAULT_EXTENSIONS_CATALOG_URL from sidebar pages on): every
   //   extension at its newest.
   const everything = extensionDirectories().map((extensionDir) => catalogEntry(extensionDir, mergeDate));
   applyStoreFeatured(everything);
-  const beforeScripts = everything.filter((entry) => !isScript(entry));
+  const beforePages = everything.filter((entry) => !usesSidebarPage(entry));
+  const beforeScripts = beforePages.filter((entry) => !isScript(entry));
   const catalog = {
     schemaVersion: 1,
     publishedAt: mergeDate,
@@ -382,10 +397,12 @@ export function buildCatalog() {
   writeFileSync(join(outputRoot, 'catalog-v2.json'), `${JSON.stringify(catalogV2, null, 2)}\n`);
   const catalogV3 = { schemaVersion: 1, publishedAt: mergeDate, extensions: beforeScripts };
   writeFileSync(join(outputRoot, 'catalog-v3.json'), `${JSON.stringify(catalogV3, null, 2)}\n`);
-  const catalogV4 = { schemaVersion: 1, publishedAt: mergeDate, extensions: everything };
+  const catalogV4 = { schemaVersion: 1, publishedAt: mergeDate, extensions: beforePages };
   writeFileSync(join(outputRoot, 'catalog-v4.json'), `${JSON.stringify(catalogV4, null, 2)}\n`);
+  const catalogV5 = { schemaVersion: 1, publishedAt: mergeDate, extensions: everything };
+  writeFileSync(join(outputRoot, 'catalog-v5.json'), `${JSON.stringify(catalogV5, null, 2)}\n`);
   const themes = buildThemesCatalog(mergeDate);
-  return { ...catalogV4, themes: themes.themes };
+  return { ...catalogV5, themes: themes.themes };
 }
 
 function main() {
