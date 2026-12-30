@@ -59,7 +59,7 @@ before they install, and a call without its permission fails with
 | `startSession({ project, agent })` | Starts a chat; the default agent when you leave `agent` out | `agents.start` |
 | `pinSession(session, true)`, `parkSession(session, true)`, `renameSession(session, title)` | Tidies chats; `false` unpins and unparks | `sessions.manage` |
 | `on(name, callback)` | Calls you when `projects`, `sessions`, `spaces`, `inbox` or `usage` changes | the one that reads it |
-| `context()`, `onContextChange(callback)` | The chat that is open now, in `activeSession` | none |
+| `context()`, `onContextChange(callback)` | The chat that is open now, in `activeSession`, and the Space in `activeSpaceId` | `sessions.read`, `spaces.read` |
 
 Closing and deleting chats, answering approvals, pairing and permissions stay in
 Ghostex. A page can't do them.
