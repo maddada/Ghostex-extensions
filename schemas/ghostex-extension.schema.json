@@ -104,13 +104,17 @@
               "sessions.message",
               "coordinators.message",
               "agents.note",
+              "spaces.read",
+              "inbox.read",
+              "usage.read",
+              "sessions.manage",
               "composer.read",
               "composer.write",
               "ai.quick",
               "chat.read"
             ]
           },
-          "description": "Host capabilities requested by the extension and shown for install consent. projects.read, sessions.read, sessions.open, agents.start, agents.message (an agent may message the extension about its own thread) sessions.message (after a tap on a thread's panel, the extension may send that thread one short message), coordinators.message (a click on Send review sends the displayed text to the named project's main coordinator) and agents.note (its agentNote joins the note ordinary agent sessions get when they start) are the scoped permissions of sidebar extensions: they reach only the extension API (/api/ext/v1) and the panel actions Ghostex runs. composer.read, composer.write, ai.quick and chat.read belong to script extensions only (see scriptExtension)."
+          "description": "Host capabilities requested by the extension and shown for install consent. projects.read, sessions.read, sessions.open, agents.start, agents.message (an agent may message the extension about its own thread) sessions.message (after a tap on a thread's panel, the extension may send that thread one short message), coordinators.message (a click on Send review sends the displayed text to the named project's main coordinator) and agents.note (its agentNote joins the note ordinary agent sessions get when they start) are the scoped permissions of sidebar extensions: they reach only the extension API (/api/ext/v1) and the panel actions Ghostex runs. spaces.read (your Spaces), inbox.read (how many are waiting in the Inbox, not what they say), usage.read (how much of each plan is used) and sessions.manage (pin, rename and park chats; never close or delete) are for a sidebar page (sidebar.page). composer.read, composer.write, ai.quick and chat.read belong to script extensions only (see scriptExtension)."
         },
         "scope": {
           "enum": [
@@ -380,6 +384,15 @@
               ]
             }
           }
+        },
+        "allowedHosts": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^https://[^/*?#@\\s]+$"
+          },
+          "description": "The websites the extension's sidebar page may reach, each as https:// and a host (https://api.example.com). The install card shows them. The page reaches nothing else; without the list it reaches no website."
         }
       }
     },
@@ -453,7 +466,17 @@
           "type": "string",
           "pattern": "\\.json$",
           "description": "Relative path to the first panel document (schemas/ghostex-sidebar-panel.schema.json). An empty panel when absent."
+        },
+        "page": {
+          "type": "string",
+          "pattern": "^(?![/\\\\])(?!.*(?:^|/)\\.\\.(?:/|$))[^?#:\\\\]+\\.html$",
+          "description": "Relative path to an HTML page of the extension. The mode (which it needs) is then this page, as tall as the sidebar below its top row, instead of a panel. It is see-through unless it sets a background."
         }
+      },
+      "dependentRequired": {
+        "page": [
+          "mode"
+        ]
       }
     },
     "sidePanel": {

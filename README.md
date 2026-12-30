@@ -39,6 +39,8 @@ extensions/<extension-id>/
   is disabled. Omit `submit` to always open a draft.
 - `templates/` contains complete starting points for static web, command-server,
   terminal-pane, sidebar and script extensions.
+  `templates/sidebar-page-extension` is a sidebar of your own: one HTML page in
+  place of the project list.
 - `tooling/new-extension.mjs` creates an extension from a template and sets its
   folder and manifest id together.
 - `tooling/validate.mjs` validates manifests (and a sidebar extension's panel

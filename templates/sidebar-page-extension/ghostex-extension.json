@@ -1,0 +1,29 @@
+{
+  "$schema": "../../schemas/ghostex-extension.schema.json",
+  "name": "sidebar-page-extension",
+  "title": "Sidebar Page Extension",
+  "description": "A sidebar of your own: one HTML page that takes the place of Ghostex's project list.",
+  "version": "0.1.0",
+  "author": "Your Name",
+  "icon": "icon.svg",
+  "categories": ["Productivity"],
+  "scope": "app",
+  "kind": "sidebar",
+  "sidebar": {
+    "mode": {
+      "title": "My sidebar",
+      "icon": "icon.svg"
+    },
+    "page": "sidebar.html"
+  },
+  "allowedHosts": [],
+  "permissions": [
+    "projects.read",
+    "sessions.read",
+    "inbox.read",
+    "usage.read",
+    "sessions.open",
+    "sessions.manage",
+    "agents.start"
+  ]
+}

@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>My sidebar</title>
+<style>
+  /* Ghostex sets these to the look the person chose. The second value is for a plain browser. */
+  :root {
+    --text: var(--ghostex-text, #d6d9de);
+    --muted: var(--ghostex-muted, #8b919b);
+    --hover: var(--ghostex-hover, #ffffff14);
+    --selected: var(--ghostex-selected, #ffffff24);
+    --accent: var(--ghostex-accent, #f472b6);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: flex; flex-direction: column;
+    color: var(--text); font: var(--ghostex-font-size, 13px)/1.4 system-ui, sans-serif;
+    /* No background: the one the person chose in Ghostex shows through. */
+  }
+  main { flex: 1; padding: 4px 10px; }
+  h2 { display: flex; align-items: center; margin: 14px 6px 4px; font-size: .92em; font-weight: 500; color: var(--muted); }
+  h2 span { flex: 1; }
+  button { border: 0; padding: 0; background: none; color: inherit; font: inherit; text-align: left; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .chat { display: flex; align-items: center; border-radius: 6px; }
+  .chat:hover, .chat:focus-within { background: var(--hover); }
+  .chat.open { background: var(--selected); }
+  .name { flex: 1; min-width: 0; padding: 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .waiting .name::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 8px; border-radius: 50%; background: var(--accent); }
+  .tool { padding: 6px; color: var(--muted); font-size: .92em; }
+  .chat:not(:hover, :focus-within) .tool { display: none; } /* The name gets the room. */
+  .tool:hover { color: var(--text); }
+  input { flex: 1; min-width: 0; margin: 2px; padding: 4px; border: 0; border-radius: 4px; background: var(--hover); color: inherit; font: inherit; }
+  footer { position: sticky; bottom: 0; padding: 8px 16px; color: var(--muted); font-size: .92em; }
+</style>
+
+<main></main>
+<footer></footer>
+
+<script type="module">
+  const api = await connect();
+  const list = document.querySelector('main');
+  const foot = document.querySelector('footer');
+
+  // Draw once, then again whenever something changes in Ghostex.
+  for (const name of ['projects', 'sessions', 'inbox', 'usage']) api.on(name, draw);
+  api.onContextChange(draw);
+  await draw();
+
+  async function draw() {
+    if (list.querySelector('input')) return; // Someone is typing a new name.
+    const [projects, chats, inbox, usage, context] = await Promise.all([
+      api.projects(), api.sessions(), api.inbox(), api.usage(), api.context(),
+    ]);
+    const shown = chats.filter((chat) => chat.role === 'session' && !chat.isParked);
+    const waits = (chat) => chat.awaitingAnswer || chat.awaitingApproval || chat.pendingQuestionCount > 0;
+    const open = context.activeSession?.session;
+    const rows = (some) => some.map((chat) => row(chat, waits(chat), chat.session === open));
+
+    const parts = [];
+    const waiting = shown.filter(waits);
+    if (waiting.length) parts.push(heading('Waiting for you'), ...rows(waiting));
+    for (const project of projects) {
+      const own = shown.filter((chat) => chat.projectId === project.projectId && !waits(chat));
+      own.sort((a, b) => Number(b.isPinned) - Number(a.isPinned));
+      const add = tool('+', `Start a chat in ${project.title}`, () => api.startSession({ project: project.projectId }));
+      parts.push(heading(project.title, add), ...rows(own));
+    }
+    list.replaceChildren(...parts);
+    const inboxButton = element('button', '', `Inbox: ${inbox.count}`);
+    inboxButton.onclick = () => run(api.openInbox());
+    foot.replaceChildren(inboxButton, ...usage.filter((one) => one.primaryPercent != null).map((one) => ` · ${one.label}: ${Math.round(one.primaryPercent)}% used`));
+  }
+
+  function row(chat, waiting, open) {
+    const name = element('button', 'name', chat.title);
+    name.onclick = () => run(api.openSession(chat.session));
+    name.ondblclick = () => rename(chat, name);
+    const pin = tool(chat.isPinned ? 'Unpin' : 'Pin', `${chat.isPinned ? 'Unpin' : 'Pin'} ${chat.title}`, () => api.pinSession(chat.session, !chat.isPinned));
+    const park = tool('Park', `Park ${chat.title}`, () => api.parkSession(chat.session, true));
+    const line = element('div', `chat${waiting ? ' waiting' : ''}${open ? ' open' : ''}`);
+    line.append(name, pin, park);
+    return line;
+  }
+
+  function rename(chat, name) {
+    const input = element('input');
+    input.value = chat.title;
+    input.setAttribute('aria-label', 'New name');
+    name.replaceWith(input);
+    input.select();
+    const finish = async (save) => {
+      input.onblur = null;
+      const title = input.value.trim();
+      input.remove();
+      if (save && title && title !== chat.title) await run(api.renameSession(chat.session, title));
+      await draw();
+    };
+    input.onblur = () => finish(true);
+    input.onkeydown = (event) => {
+      if (event.key === 'Enter') finish(true);
+      if (event.key === 'Escape') { event.preventDefault(); finish(false); }
+    };
+  }
+
+  function heading(title, ...tools) {
+    const line = element('h2');
+    line.append(element('span', '', title), ...tools);
+    return line;
+  }
+
+  function tool(text, label, action) {
+    const button = element('button', 'tool', text);
+    button.setAttribute('aria-label', label);
+    button.onclick = () => run(action());
+    return button;
+  }
+
+  // Chat names are text from outside: always textContent, never innerHTML.
+  function element(tag, className = '', text = '') {
+    const made = document.createElement(tag);
+    if (className) made.className = className;
+    if (text) made.textContent = text;
+    return made;
+  }
+
+  // A call Ghostex refuses says why. `forbidden` means the permission wasn't granted.
+  async function run(call) {
+    try { await call; } catch (error) {
+      foot.textContent = error.code === 'forbidden' ? 'This sidebar may not do that.' : error.message;
+    }
+  }
+
+  // Inside Ghostex the page gets `window.ghostex`. In a browser it gets made-up chats instead, so
+  // you can work on the look with nothing but this file.
+  async function connect() {
+    if (new URLSearchParams(location.search).has('surface')) {
+      if (!window.ghostex) await new Promise((ready) => addEventListener('ghostexready', ready, { once: true }));
+      return window.ghostex;
+    }
+    document.documentElement.style.background = '#1b2230';
+    const chat = (session, projectId, title, more = {}) => ({ session, projectId, title, role: 'session', pendingQuestionCount: 0, isPinned: false, isParked: false, ...more });
+    const projects = [['recipes', 'Recipes'], ['shop', 'Shop'], ['website', 'Website']].map(([projectId, title]) => ({ projectId, title }));
+    const chats = [
+      chat('shop:1', 'shop', 'Fix the checkout', { awaitingAnswer: true }),
+      chat('recipes:1', 'recipes', 'Add a search box', { isPinned: true }),
+      chat('recipes:2', 'recipes', 'Sort by cooking time'),
+      chat('website:1', 'website', 'Write the home page'),
+      chat('website:2', 'website', 'Check the links'),
+    ];
+    let active = chats[1];
+    const changed = [];
+    const change = async (session, values) => { Object.assign(chats.find((one) => one.session === session), values); changed.forEach((call) => call()); };
+    return {
+      projects: async () => projects,
+      sessions: async () => chats,
+      inbox: async () => ({ count: 1 }),
+      openInbox: async () => {},
+      usage: async () => [{ label: 'Claude', primaryPercent: 42 }],
+      context: async () => ({ activeSession: active }),
+      on: (name, call) => changed.push(call),
+      onContextChange: () => {},
+      openSession: async (session) => { active = chats.find((one) => one.session === session); changed.forEach((call) => call()); },
+      startSession: async ({ project }) => { chats.push(chat(`${project}:${Date.now()}`, project, 'New chat')); changed.forEach((call) => call()); },
+      pinSession: (session, isPinned) => change(session, { isPinned }),
+      parkSession: (session, isParked) => change(session, { isParked }),
+      renameSession: (session, title) => change(session, { title }),
+    };
+  }
+</script>
