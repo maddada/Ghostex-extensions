@@ -15,7 +15,7 @@ Want Ghostex to draw the rows for you instead? Use the `sidebar` template.
    `node tooling/new-extension.mjs sidebar-page <your-kebab-case-id>`.
 2. Open `extensions/<your-id>/sidebar.html` in any browser. Outside Ghostex it
    shows made-up chats, so you can work on the look with nothing but this file.
-3. Try it in Ghostex: Settings > Extensions > Install from folder…, pick
+3. Try it in Ghostex: Settings > Extensions > Installed > Install from folder…, pick
    `extensions/<your-id>` and tick what it may do. It gets nothing you leave
    unticked.
 4. To see every change as soon as you save, run
