@@ -56,7 +56,7 @@ const MAX_BUFFERED = 2 << 20;
 // Control message types a viewer may send (see public/control.js); everything else is dropped.
 const ALLOWED_CONTROL = new Set([0, 1, 2, 3, 9]);
 const MAX_CONTROL_BYTES = 256 * 1024;
-const RUN_SERIAL = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const RUN_SERIAL = /^[A-Za-z0-9][A-Za-z0-9._:() -]{0,127}$/;
 
 function requestRunSerial(value) {
   if (value === undefined) return { ok: true, serial: undefined };

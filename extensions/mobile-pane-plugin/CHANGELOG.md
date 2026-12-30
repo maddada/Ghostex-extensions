@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.10.1] - {PR_MERGE_DATE}
+
+- A Wi-Fi phone whose mDNS name carries a ` (2)` suffix (a Bonjour name collision) showed in the device list but was disabled and could not be clicked: parsing `adb devices -l` split the serial on the space, so its state read as `(2)._adb-tls-connect._tcp` instead of `device`. Serials with spaces are now parsed whole, mDNS discovery and Wi-Fi name matching handle the suffix, and Run accepts such serials.
+
 ## [0.10.0] - {PR_MERGE_DATE}
 
 - A project can use two devices at once, shown side by side with their own buttons: automatically when the project holds two, or with **Tampilkan di samping** in the device menu.

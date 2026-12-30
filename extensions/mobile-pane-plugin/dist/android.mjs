@@ -46,16 +46,31 @@ export async function waitAdbRestart() {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** Parses `adb devices -l` lines; serials may contain spaces (e.g. Bonjour ` (2)` suffixes). */
+export function parseAdbDevices(stdout) {
+  const lines = String(stdout ?? "").split(/\r?\n/);
+  const start = lines.findIndex((l) => l.startsWith("List of devices attached"));
+  const body = start >= 0 ? lines.slice(start + 1) : lines.slice(1);
+  const out = [];
+  for (const raw of body) {
+    const line = raw.trim();
+    if (!line || line.startsWith("* ")) continue;
+    const m = line.match(/^(.+?)\s+(no permissions(?:\b.*?)?|\S+)((?:\s+[a-z_]+:\S+)*)$/);
+    if (!m) continue;
+    const [, serial, state, props] = m;
+    const rest = props.trim() ? props.trim().split(/\s+/) : [];
+    const model = rest.find((r) => r.startsWith("model:"))?.slice(6).replaceAll("_", " ");
+    out.push({ serial, state, model: model ?? serial });
+  }
+  return out;
+}
+
 async function usbSerials(adb) {
   const { ok, stdout } = await execCmd(adb, ["devices", "-l"]);
   if (!ok) return [];
-  return stdout
-    .split("\n")
-    .slice(1)
-    .filter(Boolean)
-    .map((line) => line.trim().split(/\s+/))
-    .filter(([, state]) => state === "device")
-    .map(([serial]) => serial)
+  return parseAdbDevices(stdout)
+    .filter((d) => d.state === "device")
+    .map((d) => d.serial)
     .filter((s) => !s.includes(":") && !s.startsWith("emulator-") && !s.endsWith("._adb-tls-connect._tcp"));
 }
 
@@ -167,16 +182,8 @@ export async function listDevices() {
   if (!adb) return [];
   const { ok, stdout } = await run(adb, ["devices", "-l"]);
   if (!ok) return [];
-  const raw = stdout
-    .split("\n")
-    .slice(1)
-    .filter(Boolean)
-    .map((line) => {
-      const [serial, state, ...rest] = line.trim().split(/\s+/);
-      const model = rest.find((r) => r.startsWith("model:"))?.slice(6).replaceAll("_", " ");
-      return { serial, state, model: model ?? serial };
-    });
-  const ids = await Promise.all(raw.map((d) => deviceLockId(d.serial)));
+  const raw = parseAdbDevices(stdout);
+  const ids = await Promise.all(raw.map((d) => (d.state === "device" ? deviceLockId(d.serial) : d.serial)));
   const groups = new Map();
   raw.forEach((d, i) => {
     if (!groups.has(ids[i])) groups.set(ids[i], []);
