@@ -39,6 +39,8 @@ extensions/<extension-id>/
   is disabled. Omit `submit` to always open a draft.
 - `templates/` contains complete starting points for static web, command-server,
   terminal-pane, sidebar and script extensions.
+  `templates/sidebar-page-extension` is a sidebar of your own: one HTML page in
+  place of the project list.
 - `tooling/new-extension.mjs` creates an extension from a template and sets its
   folder and manifest id together.
 - `tooling/validate.mjs` validates manifests (and a sidebar extension's panel
@@ -77,9 +79,24 @@ Run a folder in place while you work on it with
 `extensions/prompt-enhancer` (an action) and `extensions/follow-ups` (a slot
 driven by the `reply.done` event).
 
-Script extensions are published only in `catalog-v4.json`, which a Ghostex with
-chat extensions reads first; the older catalogs leave them out, because every
-older Ghostex rejects a whole catalog over one kind it doesn't know.
+Script extensions are published only in `catalog-v4.json` and newer, which a
+Ghostex with chat extensions reads first; the older catalogs leave them out,
+because every older Ghostex rejects a whole catalog over one kind it doesn't know.
+
+## A sidebar of your own
+
+A sidebar extension with `sidebar.page` shows one HTML page in place of the
+project list, as tall as the sidebar, with the background people chose in Ghostex
+behind it. Its icon sits in the sidebar's top row and turns into the Ghostex icon
+while it is on, so one click goes back. The page reads projects, chats, Spaces,
+the Inbox count and usage live, and can open, start, pin, rename and park chats,
+each with a permission people see before they install. It reaches only the
+websites in `allowedHosts`. Closing and deleting chats, approvals, pairing and
+permissions stay in Ghostex.
+
+Start with `node tooling/new-extension.mjs sidebar-page my-sidebar`; the guide is
+in `templates/sidebar-page-extension/README.md`. These extensions are published
+only in `catalog-v5.json`, for a Ghostex that can show them.
 
 ## Community themes
 
@@ -137,9 +154,8 @@ node tooling/new-extension.mjs static my-extension
 ```
 
 The available templates are `static`, `command-server`, `terminal`,
-`sidebar` (Ghostex 11.8 and newer), and `script` (a Ghostex with chat
-extensions). The
-command refuses invalid ids and existing destination folders. After creation,
+`sidebar` (Ghostex 11.8 and newer), `sidebar-page` (a Ghostex with sidebars of
+your own), and `script` (a Ghostex with chat extensions). The command refuses invalid ids and existing destination folders. After creation,
 replace the template metadata and implementation, then validate the manifest:
 
 ```sh

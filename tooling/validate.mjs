@@ -27,6 +27,11 @@ const PERMISSIONS = new Set([
   "sessions.message",
   "coordinators.message",
   "agents.note",
+  // A sidebar page's (sidebar.page) own.
+  "spaces.read",
+  "inbox.read",
+  "usage.read",
+  "sessions.manage",
   ...SCRIPT_PERMISSIONS,
 ]);
 const PREFERENCE_TYPES = new Set([
@@ -65,7 +70,7 @@ const WEB_FIELDS = new Set([
   "popup",
 ]);
 const TERMINAL_FIELDS = new Set([...COMMON_FIELDS, "kind", "terminal"]);
-const SIDEBAR_FIELDS = new Set([...COMMON_FIELDS, "kind", "sidebar", "sidePanel", "server"]);
+const SIDEBAR_FIELDS = new Set([...COMMON_FIELDS, "kind", "sidebar", "sidePanel", "server", "allowedHosts"]);
 const SCRIPT_FIELDS = new Set([...COMMON_FIELDS, "kind", "main", "contributes"]);
 const CONTRIBUTION_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const KEY_MODIFIERS = new Set(["mod", "ctrl", "cmd", "alt", "shift"]);
@@ -339,14 +344,39 @@ function validateTerminal(terminal, errors) {
   }
 }
 
+function isPagePath(value) {
+  return (
+    typeof value === "string" &&
+    /\.html$/.test(value) &&
+    !/^[/\\]|^[a-z][a-z0-9+.-]*:|[?#\\]/i.test(value) &&
+    !value.split("/").includes("..")
+  );
+}
+
+// The websites a sidebar's page may reach: whole https origins, so the install card can name them.
+function validateAllowedHosts(hosts, errors) {
+  validateUniqueStringArray(hosts, "manifest.allowedHosts", { nonEmpty: false }, errors);
+  if (!Array.isArray(hosts)) return;
+  for (const website of hosts.filter((item) => typeof item === "string" && item)) {
+    let origin = "";
+    try {
+      origin = new URL(website).origin;
+    } catch {}
+    if (!website.startsWith("https://") || origin !== website || website.includes("*")) {
+      errors.push(`manifest.allowedHosts: ${JSON.stringify(website)} must be an address like "https://api.example.com", with no path and no *`);
+    }
+  }
+}
+
 function validateSidebarManifest(manifest, errors) {
   const { sidebar, sidePanel } = manifest;
   // With neither, the extension draws nothing and only brings its skill or agentNote (Work items).
   if (sidebar === undefined && sidePanel === undefined && manifest.skill === undefined && manifest.agentNote === undefined) {
     errors.push("a sidebar extension needs manifest.sidebar (a mode or sections), manifest.sidePanel, a skill or an agentNote");
   }
+  if ("allowedHosts" in manifest) validateAllowedHosts(manifest.allowedHosts, errors);
   if (sidebar !== undefined && requireObject(sidebar, "manifest.sidebar", errors)) {
-    hasOnlyKeys(sidebar, new Set(["mode", "sections", "panel"]), "manifest.sidebar", errors);
+    hasOnlyKeys(sidebar, new Set(["mode", "sections", "panel", "page"]), "manifest.sidebar", errors);
     const hasSections = Array.isArray(sidebar.sections) && sidebar.sections.length > 0;
     if (sidebar.mode === undefined && !hasSections) {
       errors.push("manifest.sidebar needs a mode, sections, or both");
@@ -355,6 +385,12 @@ function validateSidebarManifest(manifest, errors) {
       hasOnlyKeys(sidebar.mode, new Set(["title", "icon"]), "manifest.sidebar.mode", errors);
       requireNonEmptyString(sidebar.mode.title, "manifest.sidebar.mode.title", errors);
       if ("icon" in sidebar.mode) requireSvgPath(sidebar.mode.icon, "manifest.sidebar.mode.icon", errors);
+    }
+    if ("page" in sidebar) {
+      if (!isPagePath(sidebar.page)) {
+        errors.push("manifest.sidebar.page must be a relative path to an .html file in the extension's folder");
+      }
+      if (sidebar.mode === undefined) errors.push("manifest.sidebar.page needs a mode, whose button shows it");
     }
     if ("sections" in sidebar) {
       if (!Array.isArray(sidebar.sections)) {
@@ -695,6 +731,8 @@ function validateSidebarFiles(manifest, extensionDir) {
   ]) {
     if (icon && !existsSync(join(extensionDir, icon))) errors.push(`${at} ${icon} does not exist`);
   }
+  const page = manifest.sidebar?.page;
+  if (page && !existsSync(join(extensionDir, page))) errors.push(`manifest.sidebar.page ${page} does not exist`);
   if (manifest.sidebar?.panel) {
     const document = readPanel(manifest.sidebar.panel, "manifest.sidebar.panel");
     for (const section of manifest.sidebar.sections ?? []) {
