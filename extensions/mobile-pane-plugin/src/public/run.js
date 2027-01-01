@@ -60,7 +60,7 @@ function waitForBridge() {
 
 const readContextPath = (ctx) => text(ctx?.project?.path).trim() || null;
 
-export function initRun({ getTarget }) {
+export function initRun({ getTarget, getPanePath }) {
   const $ = (id) => document.getElementById(id);
   const panel = $("runPanel");
   const toggle = $("runToggle");
@@ -83,7 +83,9 @@ export function initRun({ getTarget }) {
   let pickedByHand = Boolean(rememberedPath);
 
   let job = null; // Run state's job
+  let activeTargetKey = null;
   let lastJobId = null;
+  let viewSerial = null;
   let since = 0;
   let pollTimer = null;
   let pollInFlight = false;
@@ -94,10 +96,12 @@ export function initRun({ getTarget }) {
   const refreshedInstallJobs = new Set(); // install jobs whose project has been re-read
 
   const isActive = (j) => Boolean(j) && ACTIVE_PHASES.has(j.phase);
+  const selectedTarget = () => activeTargetKey == null ? getTarget?.() ?? null : getTarget?.(activeTargetKey) ?? null;
   const androidTarget = () => {
-    const target = getTarget?.() ?? null;
+    const target = selectedTarget();
     return target?.kind === "android" ? target : null;
   };
+  const selectedSerial = () => selectedTarget()?.id ?? null;
   const pinnedMissing = () => Boolean(project?.flutterSdk?.pinned && !project.flutterSdk.installed);
 
   // ---- skeleton ----------------------------------------------------------------
@@ -253,7 +257,7 @@ export function initRun({ getTarget }) {
   }
 
   function deviceLabel(serial) {
-    const target = getTarget?.() ?? null;
+    const target = selectedTarget();
     if (target && (!serial || target.id === serial)) return target.label;
     return serial || "this device";
   }
@@ -431,7 +435,7 @@ export function initRun({ getTarget }) {
 
   function renderControls() {
     syncHeight();
-    const target = getTarget?.() ?? null;
+    const target = selectedTarget();
     const android = target?.kind === "android";
     const missing = pinnedMissing();
 
@@ -442,17 +446,18 @@ export function initRun({ getTarget }) {
     else if (opening) title = "Reading variants…";
     runButton.disabled = Boolean(title);
     runButton.title = title || "Build and run on this device";
-    const runText = isActive(job) && job.kind !== "install" ? "Run again" : "Run";
+    const selectedJob = job?.serial === target?.id ? job : null;
+    const runText = isActive(selectedJob) && selectedJob.kind !== "install" ? "Run again" : "Run";
     runLabel.textContent = runText;
     runButton.setAttribute("aria-label", runText);
 
-    stopButton.disabled = !isActive(job);
+    stopButton.disabled = !isActive(selectedJob);
 
-    const flutter = project?.type === "flutter" || job?.kind === "flutter";
+    const flutter = project?.type === "flutter" || selectedJob?.kind === "flutter";
     reloadButton.hidden = !flutter;
     restartButton.hidden = !flutter;
-    reloadButton.disabled = !job?.canReload;
-    restartButton.disabled = !job?.canReload;
+    reloadButton.disabled = !selectedJob?.canReload;
+    restartButton.disabled = !selectedJob?.canReload;
 
     installRow.hidden = !missing;
     if (missing) {
@@ -465,16 +470,16 @@ export function initRun({ getTarget }) {
     barName.textContent = project?.name ?? "Run";
     barType.textContent = type ? ` · ${type}` : "";
 
-    const phaseLabel = job ? (job.error ? `${job.phase} · ${job.error}` : job.phase) : project ? "Ready" : "";
+    const phaseLabel = selectedJob ? (selectedJob.error ? `${selectedJob.phase} · ${selectedJob.error}` : selectedJob.phase) : project ? "Ready" : "";
     phase.hidden = !phaseLabel;
-    phase.classList.toggle("bad", Boolean(job?.error) || job?.phase === "failed");
+    phase.classList.toggle("bad", Boolean(selectedJob?.error) || selectedJob?.phase === "failed");
     // Green only while something runs; Ready and Stopped are grey.
-    phase.classList.toggle("idle", !isActive(job) && !phase.classList.contains("bad"));
+    phase.classList.toggle("idle", !isActive(selectedJob) && !phase.classList.contains("bad"));
     phaseValue.textContent = phaseLabel;
 
-    const showDevice = Boolean(job && job.kind !== "install" && job.serial && job.serial !== target?.id);
+    const showDevice = Boolean(selectedJob && selectedJob.kind !== "install" && selectedJob.serial && selectedJob.serial !== target?.id);
     device.hidden = !showDevice;
-    device.textContent = showDevice ? `on ${deviceLabel(job.serial)}` : "";
+    device.textContent = showDevice ? `on ${deviceLabel(selectedJob.serial)}` : "";
   }
 
   // ---- log ---------------------------------------------------------------------
@@ -525,10 +530,33 @@ export function initRun({ getTarget }) {
 
   async function poll() {
     if (pollInFlight) return;
+    const serial = selectedSerial();
+    if (serial !== viewSerial) {
+      viewSerial = serial;
+      since = 0;
+      lastJobId = null;
+      job = null;
+      clearLogView();
+      renderControls();
+    }
     pollInFlight = true;
     try {
-      const at = encodeURIComponent(project?.path ?? "");
-      let state = await getJson(`/run/state?path=${at}&since=${since}`);
+      const statePath = (after) => {
+        const params = new URLSearchParams({ since: String(after) });
+        if (project?.path) params.set("path", project.path);
+        if (serial) params.set("serial", serial);
+        return `/run/state?${params}`;
+      };
+      let state = await getJson(statePath(since));
+      if (selectedSerial() !== serial) return;
+      // Without a device the only job worth showing is a Flutter install, which has no serial.
+      if (!serial && state.job?.kind !== "install") {
+        if (job) {
+          job = null;
+          renderControls();
+        }
+        return;
+      }
       const id = state.job?.id ?? null;
       if (id !== lastJobId) {
         lastJobId = id;
@@ -536,7 +564,8 @@ export function initRun({ getTarget }) {
           // A new job: show its log from the start, not just what arrived after this poll.
           clearLogView();
           since = 0;
-          state = await getJson(`/run/state?path=${at}&since=0`);
+          state = await getJson(statePath(0));
+          if (selectedSerial() !== serial) return;
         }
       }
       appendLines(state.lines);
@@ -658,9 +687,11 @@ export function initRun({ getTarget }) {
     clearError();
     runButton.disabled = true;
     try {
+      const panePath = getPanePath?.() ?? contextPath;
       const body = {
         path: project.path,
         serial: target.id,
+        ...(panePath ? { panePath } : {}),
         ...(project.type === "gradle" ? { gradle: gradleSelection() } : { flutter: flutterSelection() }),
       };
       const data = await postJson("/run/start", body);
@@ -680,10 +711,12 @@ export function initRun({ getTarget }) {
   }
 
   async function stopRun() {
+    const serial = selectedSerial();
+    if (!serial) return;
     clearError();
     stopButton.disabled = true;
     try {
-      await postJson("/run/stop", { path: job?.path ?? project?.path });
+      await postJson("/run/stop", { path: job?.path ?? project?.path, serial });
       startPolling();
     } catch (cause) {
       showError(errorText(cause));
@@ -693,9 +726,11 @@ export function initRun({ getTarget }) {
   }
 
   async function reloadRun(full) {
+    const serial = selectedSerial();
+    if (!serial) return;
     clearError();
     try {
-      await postJson("/run/reload", { path: job?.path ?? project?.path, full });
+      await postJson("/run/reload", { path: job?.path ?? project?.path, serial, full });
       startPolling();
     } catch (cause) {
       showError(errorText(cause));
@@ -775,6 +810,11 @@ export function initRun({ getTarget }) {
   restartButton.addEventListener("click", () => reloadRun(true));
   installButton.addEventListener("click", installFlutter);
   clearButton.addEventListener("click", clearLogView);
+  window.addEventListener("mobile-pane-target-change", ({ detail }) => {
+    activeTargetKey = detail?.key ?? null;
+    renderControls();
+    startPolling();
+  });
 
   // A project typed into the field (or picked from the datalist) still needs Open.
   setCollapsed(collapsed, { persist: false });

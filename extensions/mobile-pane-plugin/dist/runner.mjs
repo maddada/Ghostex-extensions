@@ -1,12 +1,13 @@
-// Run: one build/run job at a time per project (Flutter or Gradle), its output ring buffer, Stop,
+// Run: build/run jobs kept per project and device, their output ring buffers, Stop,
 // Flutter hot reload/restart, and Flutter SDK installs. Project shapes and toolchain come from
 // project.mjs; this file only spawns processes and translates their output into job state.
 import { spawn } from "node:child_process";
+import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
-import { androidSdk, listDevices, run } from "./android.mjs";
-import { acquire, release as freeLock, projectOf } from "./device-lock.mjs";
+import { androidSdk, deviceLockId, listDevices, run } from "./android.mjs";
+import { acquire, refresh, release as freeLock, projectOf } from "./device-lock.mjs";
 import { shutdownIfOn } from "./idle-shutdown.mjs";
 import { detectProject, findOnPath, listVariants, rememberProject, toolchain, withoutGhostexEnv } from "./project.mjs";
 
@@ -16,13 +17,14 @@ const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
 const KILL_AFTER = 5000; // SIGKILL a stopped process group that ignored SIGTERM
 const STOP_WAIT = 12000; // long enough for the two kill stages above
 
-// One server serves every project's pane, so jobs are kept per project folder: a Run in one project
-// never replaces or stops another project's. Each entry is the project's last job, kept after it ends
-// so the view can show how it ended, with its own log.
-const jobs = new Map(); // project path → job
+// One server serves every project's pane, so jobs are kept per project and device: a Run in one
+// project never replaces another project's, and one project can run on two devices at once. Each
+// entry is the last job for its project+device, kept after it ends so the view can show how it
+// ended, with its own log. Flutter installs have no device and are keyed by project alone.
+const jobs = new Map(); // "projectPath\0serial" (serial empty for installs) → job
+const queues = new Map();
 let lastSeq = 0;
 let nextJobId = 1;
-let queue = Promise.resolve();
 
 // Jobs run in their own process groups, so they would outlive the server: end them with it.
 process.on("exit", () => {
@@ -30,10 +32,39 @@ process.on("exit", () => {
 });
 for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.once(sig, () => process.exit(0));
 
+function jobKey(path, serial) {
+  return `${path ?? ""}\0${serial ?? ""}`;
+}
+
+/** A job matches a `{path, serial}` reference when every part given agrees with it. */
+function matchesRef(job, ref) {
+  if (!ref || typeof ref !== "object") return false;
+  const path = typeof ref.path === "string" && ref.path ? ref.path : null;
+  const serial = typeof ref.serial === "string" && ref.serial ? ref.serial : null;
+  if (!path && !serial) return false;
+  if (path && job.path !== path && job.pane !== path && job.projectPath !== path) return false;
+  if (serial && job.serial !== serial) return false;
+  return true;
+}
+
+function findJobs(ref) {
+  return [...jobs.values()].filter((job) => matchesRef(job, ref));
+}
+
+function findJob(ref) {
+  const all = findJobs(ref);
+  return all.length ? all.sort((a, b) => b.id - a.id)[0] : null;
+}
+
 /** start/stop/reload/build requests arrive from an HTTP server that handles them concurrently. */
-function serialize(task) {
-  const result = queue.then(task, task);
-  queue = result.then(() => {}, () => {});
+function serialize(key, task) {
+  const prev = queues.get(key) ?? Promise.resolve();
+  const result = prev.then(task, task);
+  const done = result.then(() => {}, () => {});
+  queues.set(key, done);
+  done.finally(() => {
+    if (queues.get(key) === done) queues.delete(key);
+  });
   return result;
 }
 
@@ -44,7 +75,10 @@ function delay(ms) {
 }
 
 function log(job, stream, text) {
-  job.lines.push({ seq: ++lastSeq, stream, text: stripAnsi(text) });
+  if (jobs.get(job.key) !== job) return; // a replaced job's late output must not land in the new job's log
+  const seq = ++lastSeq;
+  job.lastSeq = seq;
+  job.lines.push({ seq, stream, text: stripAnsi(text) });
   if (job.lines.length > MAX_LINES) job.lines.splice(0, job.lines.length - MAX_LINES);
 }
 
@@ -69,12 +103,16 @@ function jobView(job) {
   };
 }
 
-/** A new job replaces the project's previous one (and its log); sequence numbers keep counting so old `since` values still work. */
+/** A new job replaces the previous job for its project+device (and its log); sequence numbers keep counting so old `since` values still work. */
 function createJob(key, fields) {
   const job = {
     id: nextJobId++,
+    key,
     kind: fields.kind,
     path: fields.path,
+    projectPath: fields.projectPath ?? fields.path,
+    pane: fields.pane ?? null,
+    owner: fields.owner ?? null,
     serial: fields.serial,
     label: fields.label,
     phase: fields.phase,
@@ -85,13 +123,17 @@ function createJob(key, fields) {
     child: null,
     stdin: null,
     stopping: false,
+    replacing: false,
     pending: new Map(),
     requestId: 0,
     killTimers: new Set(),
     lock: null,
+    lockId: null,
+    released: null,
+    lines: [],
+    lastSeq, // sequence numbers keep counting across replaced jobs so old `since` values still work
     done: null,
     resolveDone: null,
-    lines: [],
   };
   job.done = new Promise((resolve) => (job.resolveDone = resolve));
   jobs.set(key, job);
@@ -104,7 +146,11 @@ function finish(job, phase, { error = null, message } = {}) {
   if (job.lock) {
     clearInterval(job.lock.beat);
     const { dataDir, owner } = job.lock;
-    shutdownIfOn(dataDir).then((shutdown) => freeLock(dataDir, owner, job.serial, shutdown)).catch(() => {});
+    job.lock = null;
+    const release = job.replacing
+      ? freeLock(dataDir, owner, job.serial, undefined, { run: true })
+      : shutdownIfOn(dataDir).then((shutdown) => freeLock(dataDir, owner, job.serial, shutdown, { run: true }));
+    job.released = release.catch(() => {});
   }
   job.error = error;
   setPhase(job, phase, message);
@@ -239,20 +285,26 @@ async function waitForPid(job, serial, appId) {
  * Returns false when the job was stopped or the wait timed out (the job is then ended).
  */
 async function holdDevice(job, owner, dataDir) {
+  job.lockId = await deviceLockId(job.serial).catch(() => job.serial);
   const lock = { dataDir, owner, beat: null };
-  const touch = () => acquire(dataDir, job.serial, owner, { wait: 0 }).catch(() => {});
+  const touch = () => refresh(dataDir, job.serial, owner).catch(() => {});
   try {
     const held = await acquire(dataDir, job.serial, owner, {
+      run: true,
       cancelled: () => job.stopping,
-      onWait: (other) => log(job, "info", `Waiting for ${other.project.name} to finish on ${job.serial}.`),
+      onWait: (other) => log(job, "info", `Waiting for ${other.project.name} to finish using Mobile Pane.`),
     });
     if (!held) return stopped(job), false;
   } catch (error) {
     return fail(job, error.message), false;
   }
-  if (TERMINAL.has(job.phase)) return freeLock(dataDir, owner, job.serial).catch(() => {}), false; // stopped while acquiring
+  if (job.stopping || TERMINAL.has(job.phase)) { // stopped while acquiring
+    await freeLock(dataDir, owner, job.serial, undefined, { run: true }).catch(() => {});
+    stopped(job);
+    return false;
+  }
   job.lock = lock;
-  lock.beat = setInterval(() => ["building", "launching"].includes(job.phase) && touch(), 60000);
+  lock.beat = setInterval(() => ["building", "launching", "running"].includes(job.phase) && touch(), 60000);
   lock.beat.unref?.();
   lock.touch = touch;
   return true;
@@ -443,13 +495,22 @@ async function runInstall(job, fvm, version) {
 
 // ---- public API -------------------------------------------------------------
 
-async function startRunLocked(body, dataDir) {
-  const serial = typeof body?.serial === "string" ? body.serial.trim() : "";
-  if (!serial) throw new Error("Pick a device first");
+async function resolvePanePath(value) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  try {
+    return await realpath(value.trim());
+  } catch {
+    return null;
+  }
+}
+
+async function startRunLocked(serial, body, dataDir) {
   const devices = await listDevices();
-  if (!devices.some((device) => device.serial === serial && device.state === "device")) {
+  const connected = devices.find((device) => device.state === "device" && (device.serial === serial || device.aliases?.includes(serial)));
+  if (!connected) {
     throw new Error(`Device ${serial} is not connected`);
   }
+  serial = connected.serial;
 
   const project = await detectProject(body?.path);
   let variant = null;
@@ -501,11 +562,20 @@ async function startRunLocked(body, dataDir) {
     throw new Error(pinned ? `Flutter ${pinned} is not installed. Install it from the Run panel first.` : "No Flutter SDK found. Install Flutter or run fvm install stable.");
   }
 
-  await stopRunLocked(project.path);
+  const owner = await projectOf(project.path, { session: null });
+  const clash = [...jobs.values()].find((other) => other.serial === serial && !TERMINAL.has(other.phase) && other.owner?.id !== owner.id);
+  if (clash) {
+    throw new Error(`Device ${serial} is running a job for project ${clash.owner?.name ?? clash.path}`);
+  }
+  const pane = await resolvePanePath(body?.panePath);
 
-  const job = createJob(project.path, {
+  await stopRunLocked({ path: project.path, serial }, { replacing: true });
+
+  const job = createJob(jobKey(project.path, serial), {
     kind: project.type,
     path: project.path,
+    pane,
+    owner,
     serial,
     label,
     phase: "building",
@@ -515,7 +585,6 @@ async function startRunLocked(body, dataDir) {
   for (const note of tools.notes) log(job, "info", note);
   await rememberProject(dataDir, project, selection);
 
-  const owner = await projectOf(project.path);
   const flow = holdDevice(job, owner, dataDir).then((held) => {
     if (!held) return;
     return project.type === "gradle" ? runGradle(job, project, tools, variant, serial) : runFlutter(job, project, tools, settings, serial);
@@ -528,32 +597,36 @@ async function startRunLocked(body, dataDir) {
   return { ok: true, job: jobView(job) };
 }
 
-async function stopRunLocked(key) {
-  const job = jobs.get(key);
-  if (!job || TERMINAL.has(job.phase)) return;
-  if (!job.stopping) {
-    job.stopping = true;
-    setPhase(job, "stopping", "Stopping.");
-    if (job.kind === "flutter") {
-      if (job.appId) {
-        sendRequest(job, "app.stop", { appId: job.appId }).catch(() => {});
-        killLater(job, KILL_AFTER, "SIGTERM");
-        killLater(job, KILL_AFTER * 2, "SIGKILL");
-      } else {
-        killGroup(job, "SIGTERM");
-        killLater(job, KILL_AFTER, "SIGKILL");
+async function stopRunLocked(ref, { replacing = false } = {}) {
+  for (const job of findJobs(ref)) {
+    if (replacing) job.replacing = true;
+    if (!TERMINAL.has(job.phase)) {
+      if (!job.stopping) {
+        job.stopping = true;
+        setPhase(job, "stopping", "Stopping.");
+        if (job.kind === "flutter") {
+          if (job.appId) {
+            sendRequest(job, "app.stop", { appId: job.appId }).catch(() => {});
+            killLater(job, KILL_AFTER, "SIGTERM");
+            killLater(job, KILL_AFTER * 2, "SIGKILL");
+          } else {
+            killGroup(job, "SIGTERM");
+            killLater(job, KILL_AFTER, "SIGKILL");
+          }
+        } else {
+          if (job.kind === "gradle" && job.appId) await forceStopApp(job);
+          killGroup(job, "SIGTERM");
+          killLater(job, KILL_AFTER, "SIGKILL");
+        }
       }
-    } else {
-      if (job.kind === "gradle" && job.appId) await forceStopApp(job);
-      killGroup(job, "SIGTERM");
-      killLater(job, KILL_AFTER, "SIGKILL");
+      await Promise.race([job.done, delay(STOP_WAIT)]);
     }
+    if (job.released) await Promise.race([job.released, delay(STOP_WAIT)]);
   }
-  await Promise.race([job.done, delay(STOP_WAIT)]);
 }
 
-async function reloadRunLocked(key, full) {
-  const job = jobs.get(key);
+async function reloadRunLocked(ref, full) {
+  const job = findJob(ref);
   if (!job || job.kind !== "flutter" || job.mode !== "debug" || job.phase !== "running") {
     throw new Error("Hot reload is only available while a Flutter app runs in debug mode");
   }
@@ -574,8 +647,9 @@ async function installFlutterLocked(key, version) {
   const fvm = await findOnPath("fvm", ["/opt/homebrew/bin", "/usr/local/bin", join(homedir(), "fvm", "bin")]);
   if (!fvm) throw new Error("fvm not found. Install fvm (brew install fvm) to install Flutter versions.");
 
-  await stopRunLocked(key);
-  const job = createJob(key, {
+  await stopRunLocked({ path: key });
+  const job = createJob(jobKey(key, ""), {
+    projectPath: key,
     kind: "install",
     path: null,
     serial: null,
@@ -590,31 +664,52 @@ async function installFlutterLocked(key, version) {
 }
 
 export function startRun(body, dataDir) {
-  return serialize(() => startRunLocked(body, dataDir));
+  const serial = typeof body?.serial === "string" ? body.serial.trim() : "";
+  if (!serial) return Promise.reject(new Error("Pick a device first"));
+  return serialize(serial, () => startRunLocked(serial, body, dataDir));
+}
+
+function queueKey(ref) {
+  if (typeof ref?.serial === "string" && ref.serial) return ref.serial;
+  if (typeof ref?.path === "string" && ref.path) return ref.path;
+  return "";
 }
 
 /** Is a Run job (of any project) still using this device? The idle sweep leaves it alone. */
-export const deviceInRun = (serial) => [...jobs.values()].some((job) => job.serial === serial && !TERMINAL.has(job.phase));
+export const deviceInRun = (id) => [...jobs.values()].some((job) => !TERMINAL.has(job.phase) && (job.serial === id || job.lockId === id));
 
-/** `key` is the project folder the view shows (the job's `path`). */
-export function stopRun(key) {
-  return serialize(() => stopRunLocked(key));
+/** Devices a Run job is still using (the idle sweep leaves them alone). */
+export const runningSerials = () => [...jobs.values()].filter((job) => job.serial && !TERMINAL.has(job.phase)).map((job) => job.serial);
+
+/** Pane project path a Run on this device was started from, while that job is active. */
+export function runPanePath(serial) {
+  const job = [...jobs.values()].find((other) => other.serial === serial && !TERMINAL.has(other.phase));
+  return job ? job.pane ?? null : null;
 }
 
-export function reloadRun(key, full) {
-  return serialize(() => reloadRunLocked(key, full));
+/** `ref` is `{path, serial}`: the project folder and device the view shows. Either alone matches its jobs. */
+export function stopRun(ref) {
+  return serialize(queueKey(ref), () => stopRunLocked(ref));
+}
+
+export function reloadRun(ref, full) {
+  return serialize(queueKey(ref), () => reloadRunLocked(ref, full));
 }
 
 export function installFlutter(key, version) {
-  return serialize(() => installFlutterLocked(key, version));
+  return serialize(jobKey(key, ""), () => installFlutterLocked(key, version));
 }
 
-export function runState(key, since = 0) {
+export function runState(ref, since = 0) {
+  let job = findJob(ref);
+  if (!job && !ref?.path && !ref?.serial) {
+    // No device named: the only job worth showing is a Flutter install, which has no serial.
+    job = [...jobs.values()].filter((other) => other.kind === "install").sort((a, b) => b.id - a.id)[0] ?? null;
+  }
   const after = Number(since) || 0;
-  const job = key ? jobs.get(key) : null;
   return {
     job: jobView(job),
     lines: job ? job.lines.filter((line) => line.seq > after) : [],
-    next: lastSeq,
+    next: job ? job.lastSeq : 0,
   };
 }

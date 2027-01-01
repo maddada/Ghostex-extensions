@@ -7,7 +7,7 @@ import { lookup } from "node:dns/promises";
 import { randomInt } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { androidSdk, listDevices, run } from "./android.mjs";
+import { androidSdk, listDevices, restartAdbServer, run } from "./android.mjs";
 
 const CONNECT = "_adb-tls-connect._tcp";
 const PAIRING = "_adb-tls-pairing._tcp";
@@ -45,7 +45,7 @@ function browse(type) {
     const lines = (buf += d).split("\n");
     buf = lines.pop();
     for (const line of lines) {
-      // 23:12:53.096  Add        3  14 local.               _adb-tls-connect._tcp. adb-RR2X600937R-tQpy30
+      // 23:12:53.096  Add        3  14 local.               _adb-tls-connect._tcp. adb-SERIAL-A-xxxxxx
       const m = line.match(/^\S+\s+(Add|Rmv)\s+\d+\s+(\d+)\s+\S+\s+\S+\s+(.+?)\s*$/);
       if (!m) continue;
       const [, op, iface, name] = m;
@@ -95,7 +95,7 @@ async function adbMdns() {
   const { adb } = await androidSdk();
   if (!adb) return [];
   const { stdout } = await run(adb, ["mdns", "services"], 5000);
-  return [...stdout.matchAll(/^(\S+)\s+(_adb-tls-(?:connect|pairing)\._tcp)\.?\s+(\S+:\d+)\s*$/gm)].map(([, name, type, address]) => ({ type, name, address }));
+  return [...stdout.matchAll(/^(.+?)\s+(_adb-tls-(?:connect|pairing)\._tcp)\.?\s+(\S+:\d+)\s*$/gm)].map(([, name, type, address]) => ({ type, name, address }));
 }
 
 /** Resolved services from both sources: [{ type, name, address, model? }] */
@@ -109,9 +109,18 @@ async function found() {
 
 const knownHosts = () => readFile(join(process.env.ANDROID_USER_HOME ?? join(homedir(), ".android"), "adb_known_hosts.pb"), "latin1").catch(() => "");
 
+const baseMdnsName = (name) => name.replace(/ \(\d+\)$/, "");
+
 /** adb names a Wi-Fi phone `ip:port` (adb connect) or `<service name>._adb-tls-connect._tcp` (adb's mDNS). */
-const matches = (serial, name, address) => serial === address || (!!name && serial.startsWith(`${name}.`));
-const serialOf = (devices, name, address) => devices.find((d) => d.state === "device" && matches(d.serial, name, address))?.serial ?? null;
+const matches = (serial, name, address) => {
+  if (serial === address) return true;
+  if (!name) return false;
+  if (serial.startsWith(`${name}.`)) return true;
+  const base = baseMdnsName(name);
+  return serial.startsWith(`${base}.`) || (serial.startsWith(`${base} (`) && serial.endsWith("._adb-tls-connect._tcp"));
+};
+const serialOf = (devices, name, address) =>
+  devices.find((d) => d.state === "device" && [d.serial, ...(d.aliases ?? [])].some((s) => matches(s, name, address)))?.serial ?? null;
 
 // ---- pair and connect --------------------------------------------------------------
 
@@ -141,7 +150,7 @@ async function connectPaired(guid) {
   if (guid) {
     for (const end = Date.now() + 20000; Date.now() < end; await sleep(1000)) {
       const [list, devices] = await Promise.all([found(), listDevices()]);
-      const s = list.find((x) => x.type === CONNECT && x.name === guid);
+      const s = list.find((x) => x.type === CONNECT && baseMdnsName(x.name) === guid);
       const serial = serialOf(devices, guid, s?.address);
       if (serial) {
         remember(guid, s?.address);
@@ -160,7 +169,7 @@ async function connectPaired(guid) {
 export async function connectPhone({ name, address, code }) {
   try {
     if (code != null && !/^\d{6}$/.test(code)) throw new Error("The pairing code has 6 digits.");
-    if (address != null && !/^[\w.][\w.-]*:\d{1,5}$/.test(address)) throw new Error("Type the address as ip:port, such as 192.168.1.20:37123.");
+    if (address != null && !/^[\w.][\w.-]*:\d{1,5}$/.test(address)) throw new Error("Type the address as ip:port, such as 192.0.2.20:37123.");
     if (name != null) {
       const s = (await found()).find((x) => x.name === name && x.type === (code ? PAIRING : CONNECT));
       if (!s) throw new Error(`${name} is no longer on the network.`);
@@ -175,11 +184,7 @@ export async function connectPhone({ name, address, code }) {
 
 /** Only from a user click: restarts the adb server (it then inherits the Local Network permission), then reconnects phones now. */
 export async function restartAdb() {
-  const { adb } = await androidSdk();
-  if (!adb) throw new Error("adb not found (set ANDROID_HOME)");
-  await run(adb, ["kill-server"]); // fails harmlessly when no server runs
-  const r = await run(adb, ["start-server"], 30000);
-  if (!r.ok) throw new Error(`adb start-server failed: ${r.stderr || r.stdout || "no answer"}`);
+  await restartAdbServer();
   retryAfter.clear();
   await reconnectDropped().catch(() => {});
 }
@@ -222,7 +227,7 @@ const publicQr = () => qr && { payload: qr.payload, name: qr.name, state: qr.sta
 export async function wifiState() {
   const [list, devices, known] = await Promise.all([found(), listDevices(), knownHosts()]);
   return {
-    phones: list.filter((s) => s.type === CONNECT).map((s) => ({ name: s.name, model: s.model ?? null, address: s.address, paired: known.includes(s.name), serial: serialOf(devices, s.name, s.address) })),
+    phones: list.filter((s) => s.type === CONNECT).map((s) => ({ name: s.name, model: s.model ?? null, address: s.address, paired: known.includes(baseMdnsName(s.name)), serial: serialOf(devices, s.name, s.address) })),
     pairing: list.filter((s) => s.type === PAIRING && s.name !== qr?.name).map((s) => ({ name: s.name, address: s.address })),
     qr: publicQr(),
   };
@@ -239,7 +244,8 @@ let watcher = null, busy = false;
 
 function remember(name, address) {
   if (!name) return;
-  remembered.set(name, address ?? remembered.get(name));
+  const key = baseMdnsName(name);
+  remembered.set(key, address ?? remembered.get(key));
   watcher ??= setInterval(reconnectDropped, 10000);
 }
 
@@ -249,10 +255,11 @@ async function reconnectDropped() {
   try {
     const [list, devices] = await Promise.all([found(), listDevices()]);
     for (const s of list) {
-      if (s.type !== CONNECT || !remembered.has(s.name) || serialOf(devices, s.name, s.address) || retryAfter.get(s.name) > Date.now()) continue;
-      const old = remembered.get(s.name);
+      const key = baseMdnsName(s.name);
+      if (s.type !== CONNECT || !remembered.has(key) || serialOf(devices, s.name, s.address) || retryAfter.get(key) > Date.now()) continue;
+      const old = remembered.get(key);
       for (const d of devices) if (d.state === "offline" && (matches(d.serial, s.name, s.address) || d.serial === old)) await adb(["disconnect", d.serial]);
-      await connectTo(s.address, s.name).catch(() => retryAfter.set(s.name, Date.now() + 60000));
+      await connectTo(s.address, s.name).catch(() => retryAfter.set(key, Date.now() + 60000));
     }
   } finally {
     busy = false;

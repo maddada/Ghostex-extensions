@@ -4,7 +4,7 @@ import { access, readFile, open as openFile } from "node:fs/promises";
 import { createHash, randomBytes } from "node:crypto";
 import { connect } from "node:net";
 import { homedir } from "node:os";
-import { join, dirname } from "node:path";
+import { join, dirname, basename } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // Protocol handling below must match this exact server build (scrcpy refuses other versions).
@@ -23,12 +23,108 @@ export function defaultDataDir() {
   return join(home, "extensions/data/mobile-pane-plugin");
 }
 
-export function run(cmd, args, timeout = 15000, env = undefined) {
+function execCmd(cmd, args, timeout = 15000, env = undefined) {
   return new Promise((resolve) => {
     execFile(cmd, args, { timeout, maxBuffer: 16 << 20, env }, (error, stdout, stderr) =>
-      resolve({ ok: !error, stdout: String(stdout).trim(), stderr: String(stderr).trim() }),
+      resolve({ ok: !error, stdout: String(stdout).trim(), stderr: error?.killed ? `${basename(cmd)} timed out after ${timeout / 1000} s` : String(stderr).trim() }),
     );
   });
+}
+
+// Every adb client auto-starts the server when none runs, and the panel, locks, Wi-Fi and Run spawn
+// clients constantly — during a restart they must wait below instead of racing the kill/start.
+let restarting = null;
+
+export async function run(cmd, args, timeout = 15000, env = undefined) {
+  while (restarting && basename(cmd) === "adb") await restarting.catch(() => {});
+  return execCmd(cmd, args, timeout, env);
+}
+
+export async function waitAdbRestart() {
+  while (restarting) await restarting.catch(() => {});
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Parses `adb devices -l` lines; serials may contain spaces (e.g. Bonjour ` (2)` suffixes). */
+export function parseAdbDevices(stdout) {
+  const lines = String(stdout ?? "").split(/\r?\n/);
+  const start = lines.findIndex((l) => l.startsWith("List of devices attached"));
+  const body = start >= 0 ? lines.slice(start + 1) : lines.slice(1);
+  const out = [];
+  for (const raw of body) {
+    const line = raw.trim();
+    if (!line || line.startsWith("* ")) continue;
+    const m = line.match(/^(.+?)\s+(no permissions(?:\b.*?)?|\S+)((?:\s+[a-z_]+:\S+)*)$/);
+    if (!m) continue;
+    const [, serial, state, props] = m;
+    const rest = props.trim() ? props.trim().split(/\s+/) : [];
+    const model = rest.find((r) => r.startsWith("model:"))?.slice(6).replaceAll("_", " ");
+    out.push({ serial, state, model: model ?? serial });
+  }
+  return out;
+}
+
+async function usbSerials(adb) {
+  const { ok, stdout } = await execCmd(adb, ["devices", "-l"]);
+  if (!ok) return [];
+  return parseAdbDevices(stdout)
+    .filter((d) => d.state === "device")
+    .map((d) => d.serial)
+    .filter((s) => !s.includes(":") && !s.startsWith("emulator-") && !s.endsWith("._adb-tls-connect._tcp"));
+}
+
+function portInUse(port) {
+  return new Promise((resolve) => {
+    const s = connect(port, "127.0.0.1");
+    s.once("connect", () => {
+      s.destroy();
+      resolve(true);
+    });
+    s.once("error", () => resolve(false));
+  });
+}
+
+export async function restartAdbServer() {
+  if (restarting) return restarting;
+  restarting = (async () => {
+    const { adb } = await androidSdk();
+    if (!adb) throw new Error("adb not found (set ANDROID_HOME)");
+    const before = await usbSerials(adb);
+    const port = Number(process.env.ANDROID_ADB_SERVER_PORT) || 5037;
+    const cycle = async () => {
+      await execCmd(adb, ["kill-server"]); // fails harmlessly when no server runs
+      for (const end = Date.now() + 5000; (await portInUse(port)) && Date.now() < end; await sleep(100)) {}
+      let error = "";
+      for (let i = 0; i < 10; i++) {
+        const r = await execCmd(adb, ["start-server"], 30000);
+        if (r.ok) return;
+        error = r.stderr || r.stdout;
+        await sleep(300);
+      }
+      throw new Error(`adb start-server failed: ${error || "no answer"}`);
+    };
+    const stillMissing = async () => {
+      for (const end = Date.now() + 8000; ; await sleep(500)) {
+        const now = await usbSerials(adb);
+        const gone = before.filter((s) => !now.includes(s));
+        if (!gone.length || Date.now() >= end) return gone;
+      }
+    };
+    await cycle();
+    // A server started while the old one was still dying can miss a USB device until the next restart.
+    let gone = await stillMissing();
+    if (gone.length) {
+      await cycle();
+      gone = await stillMissing();
+    }
+    if (gone.length) throw new Error(`adb restarted, but ${gone.join(", ")} did not come back`);
+  })();
+  try {
+    return await restarting;
+  } finally {
+    restarting = null;
+  }
 }
 
 async function exists(p) {
@@ -41,6 +137,7 @@ async function exists(p) {
 }
 
 let sdkCache;
+const lockIds = new Map();
 export async function androidSdk() {
   if (sdkCache) return sdkCache;
   // Android Studio's default SDK folder: ~/Library/Android/sdk on macOS, ~/Android/Sdk on Linux.
@@ -72,34 +169,54 @@ async function emulatorEnv() {
 // be reused by another AVD later).
 const avdNames = new Map();
 
+const transportRank = (serial) => (serial.endsWith("._adb-tls-connect._tcp") ? 1 : serial.includes(":") ? 2 : 0);
+
 /**
- * `adb devices -l` → [{ serial, state, model, name }]. `name` is what the pane shows: an emulator's AVD
- * name (the name Devices lists it by, e.g. "Pixel 8 API 35"), otherwise the phone's model.
+ * `adb devices -l` → [{ serial, state, model, name, aliases }], one entry per physical device (by
+ * ro.serialno), so a phone on USB and Wi-Fi, or as both an IP and an mDNS name, is listed once.
+ * `name` is what the pane shows: an emulator's AVD name (the name Devices lists it by, e.g.
+ * "Pixel 8 API 35"), otherwise the phone's model.
  */
 export async function listDevices() {
   const { adb } = await androidSdk();
   if (!adb) return [];
   const { ok, stdout } = await run(adb, ["devices", "-l"]);
   if (!ok) return [];
-  const devices = stdout
-    .split("\n")
-    .slice(1)
-    .filter(Boolean)
-    .map((line) => {
-      const [serial, state, ...rest] = line.trim().split(/\s+/);
-      const model = rest.find((r) => r.startsWith("model:"))?.slice(6).replaceAll("_", " ");
-      return { serial, state, model: model ?? serial };
-    });
-  for (const serial of avdNames.keys()) if (!devices.some((d) => d.serial === serial)) avdNames.delete(serial);
+  const raw = parseAdbDevices(stdout);
+  const ids = await Promise.all(raw.map((d) => (d.state === "device" ? deviceLockId(d.serial) : d.serial)));
+  const groups = new Map();
+  raw.forEach((d, i) => {
+    if (!groups.has(ids[i])) groups.set(ids[i], []);
+    groups.get(ids[i]).push(d);
+  });
+  const grouped = [...groups.values()].map((group) => {
+    const best = [...group].sort(
+      (a, b) => Number(b.state === "device") - Number(a.state === "device") || transportRank(a.serial) - transportRank(b.serial) || a.serial.localeCompare(b.serial),
+    )[0];
+    return { ...best, aliases: group.map((d) => d.serial) };
+  });
+  for (const serial of avdNames.keys()) if (!grouped.some((d) => d.serial === serial)) avdNames.delete(serial);
   await Promise.all(
-    devices
+    grouped
       .filter((d) => d.serial.startsWith("emulator-") && d.state === "device" && !avdNames.has(d.serial))
       .map(async (d) => {
         const name = (await run(adb, ["-s", d.serial, "emu", "avd", "name"])).stdout.split("\n")[0].trim();
         if (name) avdNames.set(d.serial, name);
       }),
   );
-  return devices.map((d) => ({ ...d, name: avdNames.get(d.serial)?.replaceAll("_", " ") ?? d.model }));
+  return grouped.map((d) => ({ ...d, name: avdNames.get(d.serial)?.replaceAll("_", " ") ?? d.model }));
+}
+
+export async function deviceLockId(serial) {
+  if (serial.startsWith("emulator-") || /^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$/i.test(serial)) return serial;
+  if (lockIds.has(serial)) return lockIds.get(serial);
+  const { adb } = await androidSdk();
+  if (!adb) return serial;
+  const result = await run(adb, ["-s", serial, "shell", "getprop", "ro.serialno"], 5000);
+  const id = result.ok ? result.stdout.trim() : "";
+  if (!id) return serial;
+  lockIds.set(serial, id);
+  return id;
 }
 
 /** Current display rotation 0-3 (quarter turns). Android 10+ reports it in the window manager dump. */
@@ -299,6 +416,7 @@ export async function startScrcpy(serial, { maxSize = 0, maxFps = 60, bitRate = 
     // video=false: input only, for when frames come from elsewhere (emulator gRPC).
     ...(withVideo ? ["video_codec=h264", `max_fps=${maxFps}`, `video_bit_rate=${bitRate}`, ...(maxSize > 0 ? [`max_size=${maxSize}`] : [])] : ["video=false"]),
   ];
+  await waitAdbRestart();
   const server = spawn(adb, ["-s", serial, "shell", `CLASSPATH=${DEVICE_JAR}`, "app_process", "/", "com.genymobile.scrcpy.Server", SCRCPY_VERSION, ...params], {
     stdio: ["ignore", "pipe", "pipe"],
   });

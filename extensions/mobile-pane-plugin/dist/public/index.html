@@ -15,6 +15,10 @@
     headers.set("x-mobile-pane-key", window.MOBILE_PANE_KEY);
     return pageFetch(input, { ...init, headers });
   };
+const pageParams = new URLSearchParams(location.search);
+let slotKeys = pageParams.getAll("slot").slice(0, 2).map((key) => key.trim()).filter(Boolean);
+if (pageParams.get("embed")?.trim()) document.documentElement.classList.add("embed");
+if (slotKeys.length === 2) document.documentElement.classList.add("slots");
 </script>
 <style>
   /* Web extension views get no Ghostex theme (only script slots get ghostex.theme) and sit on an
@@ -59,6 +63,11 @@
     #deviceSwitch .kind { display: none; }
   }
   #stage { flex: 1; min-height: 0; display: grid; place-items: center; container-type: size; background: var(--glass); backdrop-filter: blur(16px); }
+  html.slots header { display: flex; flex: none; }
+  html.slots header #keys { display: none; }
+  html.slots #stage { grid-template-columns: repeat(2, minmax(0, 1fr)); place-items: stretch; gap: 1px; background: var(--line); }
+  html.slots #stage iframe { width: 100%; height: 100%; min-width: 0; border: 0; background: var(--bg); }
+  html.slots #stage iframe[aria-current="true"] { outline: 2px solid var(--focus); outline-offset: -2px; }
   /* Device frame. Our own for every device: the streams carry only the screen (headless emulator,
      simulator framebuffer), never an emulator skin. .device is fitted into the stage with container
      units; its aspect ratio (--ar), bezel and radii come from layoutDevice(). */
@@ -70,6 +79,12 @@
   .device.landscape .bezel::before, .device.landscape .bezel::after, .device.bare .bezel { display: none; }
   .device canvas { position: absolute; inset: var(--bezel, 0); width: calc(100% - 2 * var(--bezel, 0px)); height: calc(100% - 2 * var(--bezel, 0px)); border-radius: var(--screen-r, 0); background: #000; touch-action: none; outline: none; }
   .device.typing canvas { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .inUse { display: flex; flex-direction: column; gap: 8px; align-items: center; max-width: min(360px, calc(100% - 24px)); padding: 16px; color: var(--muted); text-align: center; }
+  .inUseItem { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
+  .inUseItem svg.i { flex: none; color: var(--muted); }
+  .inUseText { display: flex; flex-direction: column; min-width: 0; text-align: left; }
+  .inUseText strong { color: var(--fg); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+  .inUseText span { font-size: 12px; overflow-wrap: anywhere; }
   #ime { position: fixed; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; resize: none; pointer-events: none; }
   #frame[aria-pressed="true"] { border-color: var(--focus); }
   #devicesPanel { position: fixed; inset: 44px auto auto 12px; margin: 0; width: min(400px, calc(100vw - 24px)); max-height: calc(100vh - 60px); overflow: auto; padding: 6px; background: var(--glass-strong); backdrop-filter: blur(16px); color: var(--fg); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.25); }
@@ -127,16 +142,26 @@
   #devicesPanel .runRow { display: flex; align-items: center; gap: 4px; }
   #devicesPanel .runRow + .runRow { border-top: 1px solid var(--line); }
   #devicesPanel .runRow .btn { flex: none; height: 24px; width: 24px; }
+  #devicesPanel .slotAction { flex: none; padding: 3px 6px; font-size: 11px; }
+  #devicesPanel .runRow .slotAction { width: auto; white-space: nowrap; }
   #devicesPanel .row.run { flex: 1; min-width: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
   #devicesPanel .row.run:hover:not(:disabled) { background: color-mix(in srgb, var(--focus) 10%, transparent); }
   #devicesPanel .row.run.sel { background: color-mix(in srgb, var(--focus) 16%, transparent); }
   #devicesPanel .row.run:disabled { cursor: default; opacity: 0.55; }
+  #devicesPanel .row button:disabled { cursor: default; opacity: 0.55; }
   #devicesPanel .row.run small { display: block; color: var(--muted); font-size: 12px; }
   #devicesPanel .row.run:disabled .dot { background: var(--muted); }
   #wifiToggle { display: flex; align-items: center; width: calc(100% - 12px); margin: 6px; padding: 6px; border: 0; border-radius: 6px; background: none; color: var(--fg); text-align: left; }
   #wifiToggle:hover { background: color-mix(in srgb, var(--focus) 10%, transparent); }
   #wifiToggle[aria-expanded="true"] { color: var(--muted); }
   #wifiBlock { border-top: 1px solid var(--line); }
+  #devicesPanel .adbRow { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 6px; border-top: 1px solid var(--line); }
+  #devicesPanel .adbRow .btn { height: 26px; font-size: 12px; }
+  #devicesPanel .adbRow .btn[hidden] { display: none; }
+  #devicesPanel .adbRow .btn.danger { border-color: var(--bad); color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, transparent); }
+  #devicesPanel .adbRow .btn:disabled { opacity: 0.55; }
+  #devicesPanel .adbNote { flex: 1 1 160px; min-width: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+  #devicesPanel .adbNote.error { color: var(--bad); }
   /* ===== Button redesign · piece 4: ⋯ menu ================================= */
   #moreMenu { position: fixed; inset: 44px 8px auto auto; margin: 0; width: 260px; padding: 6px; background: var(--glass-strong); backdrop-filter: blur(16px); color: var(--fg); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.25); }
   #moreMenu button { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; height: auto; padding: 6px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; }
@@ -185,6 +210,36 @@
     header, #stage, #statusStrip, #runPanel { backdrop-filter: none; }
     #stage { background: var(--bg); }
   }
+  /* Embed mode (?embed=<target>): compact single-row column header + screen + status only. */
+  #embedCaption[hidden] { display: none; }
+  html.embed #deviceSwitch,
+  html.embed header .spacer,
+  html.embed #runToggle,
+  html.embed #moreButton,
+  html.embed #runPanel,
+  html.embed #devicesPanel,
+  html.embed #moreMenu { display: none; }
+  html.embed header { padding: 4px 6px; gap: 6px; min-height: 35px; }
+  html.embed #embedCaption { display: flex; align-items: center; gap: 5px; flex: 1 1 0; min-width: 0; overflow: hidden; font-size: 12px; color: var(--fg); }
+  html.embed #embedCaption .name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  html.embed #embedCaption .id { flex: 0 0 auto; max-width: 10ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px/1 ui-monospace, monospace; font-variant-numeric: tabular-nums; color: var(--muted); }
+  html.embed #embedCaption .kbd { display: none; flex: none; color: var(--focus); }
+  html.embed #embedCaption .kbd svg.i { width: 14px; height: 14px; display: block; }
+  html.embed #embedSelected { flex: none; font-size: 11px; font-weight: 600; }
+  html.embed body.typing #embedCaption .name { font-weight: 600; }
+  html.embed body.typing #embedCaption .kbd { display: inline-flex; }
+  html.embed #keys .btn.icon { width: 24px; height: 24px; }
+  html.embed #keys .btn.icon:hover { background: color-mix(in srgb, var(--fg) 8%, transparent); }
+  html.embed #keys .btn.icon:active { background: color-mix(in srgb, var(--fg) 14%, transparent); }
+  html.embed #keys .btn.icon:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+  html.embed #keys svg.i { width: 14px; height: 14px; }
+  html.embed .device { width: min(calc(100cqw - 16px), calc((100cqh - 16px) * var(--ar, 0.5))); }
+  html.embed #statusStrip { padding: 0 6px; }
+  @media (max-width: 190px) {
+    html.embed header { padding: 4px; gap: 4px; }
+    html.embed #embedCaption { gap: 3px; }
+    html.embed #embedCaption .id { font-size: 10.5px; }
+  }
 </style>
 </head>
 <body>
@@ -202,8 +257,16 @@
   <symbol id="i-up" viewBox="0 0 24 24"><path d="m7 14 5-5 5 5"/></symbol>
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20 4v5h-5"/></symbol>
   <symbol id="i-panel" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 14h16"/><path d="m9 17 0 0"/></symbol>
+  <symbol id="i-kbd" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M12 10h.01M17 10h.01M8 14h8"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
 </svg>
 <header>
+  <div id="embedCaption" hidden>
+    <span class="kbd" title="Keyboard input active" aria-hidden="true"><svg class="i"><use href="#i-kbd"/></svg></span>
+    <span class="name" id="embedName"></span>
+    <span class="id" id="embedId" hidden></span>
+    <span id="embedSelected" hidden>Selected</span>
+  </div>
   <button id="deviceSwitch" class="btn" popovertarget="devicesPanel" title="Switch or start a device">
     <span class="dot" id="switchDot" hidden></span>
     <span class="name" id="switchName">No device</span>
@@ -260,7 +323,12 @@
     <p id="wifiError" class="error" role="alert" hidden></p>
     <div id="wifiList"></div>
   </div>
-  <label class="setting"><input type="checkbox" id="shutdownIdle"> Shut down emulators started here when a project is done with them</label>
+  <div class="adbRow" id="adbRow">
+    <button id="restartAdb" type="button" class="btn">Restart adb</button>
+    <button id="restartAdbCancel" type="button" class="btn" hidden>Cancel</button>
+    <span id="adbNote" class="adbNote" role="status">Fixes missing Android devices</span>
+  </div>
+  <label class="setting"><input type="checkbox" id="shutdownIdle"> Shut down emulators and simulators started here when a project is done with them</label>
 </div>
 <div id="moreMenu" popover role="menu" aria-label="More">
   <button id="frame" type="button" role="menuitemcheckbox" aria-checked="true" aria-pressed="true" title="Show a device frame around the screen">
@@ -284,6 +352,19 @@ import { initRun } from "/run.js";
 
 const $ = (id) => document.getElementById(id);
 const stage = $("stage");
+const embedKey = new URLSearchParams(location.search).get("embed")?.trim() || null;
+let projectPath = null;
+let locks = {};
+let targetsByKey = new Map();
+let selectedSlotKey = null;
+let selectSlot = null;
+let refreshSlots = null;
+let slotsMessageBound = false;
+let dismissedSlots = new Set();
+try { dismissedSlots = new Set(JSON.parse(localStorage.getItem("mobile-pane.slotsClosed") || "[]")); } catch {}
+const saveDismissedSlots = () => {
+  try { localStorage.setItem("mobile-pane.slotsClosed", JSON.stringify([...dismissedSlots])); } catch {}
+};
 let worker = null;
 let current = null; // { key, kind: "android" | "ios", id, label }
 let canvas = null;
@@ -292,6 +373,45 @@ let video = null; // { width, height, orientation } as displayed (upright); inpu
 function setStatus(text, bad = false) {
   $("status").textContent = text;
   $("status").className = bad ? "bad" : "";
+}
+
+async function initLocks() {
+  const deadline = Date.now() + 6000;
+  const ghostexBridge = () => {
+    if (window.ghostex?.__bridgeVersion === 1) return window.ghostex;
+    try {
+      if (window.parent !== window && window.parent.ghostex?.__bridgeVersion === 1) return window.parent.ghostex;
+    } catch {}
+    return null;
+  };
+  const ownBridge = Boolean(window.ghostex?.__bridgeVersion === 1);
+  let bridge = ghostexBridge();
+  while (!bridge && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    bridge = ghostexBridge();
+  }
+  let lockSig = "";
+  const refresh = async () => {
+    const params = new URLSearchParams({ path: projectPath ?? "" });
+    const response = await fetch(`/locks?${params}`);
+    if (!response.ok) return;
+    const next = await response.json();
+    const sig = JSON.stringify([projectPath, next]);
+    if (sig === lockSig) return;
+    locks = next;
+    await reconcileLocks();
+    lockSig = sig;
+  };
+  if (bridge?.context) {
+    projectPath = String((await bridge.context().catch(() => null))?.project?.path ?? "").trim() || null;
+    if (ownBridge) bridge.onContextChange?.((context) => {
+      projectPath = String(context?.project?.path ?? "").trim() || null;
+      refresh().catch(() => {});
+      if (slotKeys.length === 2) for (const frame of stage.querySelectorAll("iframe")) frame.src = frame.src;
+    });
+  }
+  await refresh();
+  setInterval(() => refresh().catch(() => {}), 1500);
 }
 // Piece 5: the single-line status strip shows the full message on hover.
 {
@@ -312,9 +432,83 @@ const request = (obj) => send(JSON.stringify(obj));
 /** Every device the switcher can show: adb devices and booted/booting simulators. */
 function toTargets(devices, sims) {
   return [
-    ...devices.map((d) => ({ key: `android:${d.serial}`, kind: "android", id: d.serial, short: d.name || d.model || d.serial, label: `${d.name || d.model} (${d.serial})`, ready: d.state === "device", note: d.state })),
+    ...devices.map((d) => ({ key: `android:${d.serial}`, kind: "android", id: d.serial, aliases: d.aliases ?? [], short: d.name || d.model || d.serial, label: `${d.name || d.model} (${d.serial})`, ready: d.state === "device", note: d.state })),
     ...sims.filter((s) => s.state !== "stopped").map((s) => ({ key: `ios:${s.udid}`, kind: "ios", id: s.udid, short: s.name, label: `${s.name} (${s.runtime})`, ready: s.state === "running", note: s.state })),
   ];
+}
+
+function foreignLock(lock) {
+  return lock && lock.mine !== true ? lock : null;
+}
+
+function lockForTarget(target) {
+  return foreignLock(locks[target.id] ?? locks[target.key]);
+}
+
+function lockForId(id) {
+  return foreignLock(id ? locks[id] : null);
+}
+
+function isMine(target) {
+  return Boolean(projectPath && (locks[target.id] ?? locks[target.key])?.mine);
+}
+
+function mineTargets(targets) {
+  const seen = new Set();
+  return targets.filter((target) => {
+    if (seen.has(target.key) || !isMine(target)) return false;
+    seen.add(target.key);
+    return true;
+  });
+}
+
+function indexTargets(targets) {
+  const byKey = new Map(targets.map((target) => [target.key, target]));
+  for (const target of targets) for (const alias of target.aliases ?? []) byKey.set(`android:${alias}`, target);
+  return byKey;
+}
+
+async function fetchTargets() {
+  const [devices, sims] = await Promise.all([fetch("/devices").then((r) => r.json()), fetch("/sims").then((r) => r.json())]);
+  const targets = toTargets(devices, sims);
+  targetsByKey = indexTargets(targets);
+  return targets;
+}
+
+function targetForKey(key) {
+  if (!key) return null;
+  const known = targetsByKey.get(key);
+  if (known) return known;
+  const sep = key.indexOf(":");
+  const kind = sep > 0 ? key.slice(0, sep) : "android";
+  const id = sep > 0 ? key.slice(sep + 1) : key;
+  return { key, kind, id, short: id, label: id, ready: true };
+}
+
+function runTarget(key) {
+  if (slotKeys.length === 2) return targetForKey(key ?? selectedSlotKey);
+  return current;
+}
+
+function showInUse(entries) {
+  const box = document.createElement("div");
+  box.className = "inUse";
+  box.setAttribute("role", "status");
+  for (const { name, label, lock } of entries) {
+    const item = document.createElement("div");
+    item.className = "inUseItem";
+    if (label) item.title = label;
+    item.innerHTML = '<svg class="i" aria-hidden="true"><use href="#i-lock"/></svg>';
+    const text = document.createElement("span");
+    text.className = "inUseText";
+    text.append(
+      Object.assign(document.createElement("strong"), { textContent: name }),
+      Object.assign(document.createElement("span"), { textContent: `In use by ${lock.project}` }),
+    );
+    item.append(text);
+    box.append(item);
+  }
+  stage.replaceChildren(box);
 }
 
 /** The Running section of the switcher menu: click a ready row to show that device.
@@ -322,7 +516,7 @@ function toTargets(devices, sims) {
 let runningSig = "";
 function renderRunning(targets, shownKey) {
   // The panel polls every second; rebuilding identical rows would swallow clicks mid-press.
-  const sig = JSON.stringify([targets, shownKey]);
+  const sig = JSON.stringify([targets, shownKey, targets.map(lockForTarget), slotKeys]);
   if (sig === runningSig) return;
   runningSig = sig;
   if (!targets.length) {
@@ -335,17 +529,33 @@ function renderRunning(targets, shownKey) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = `row run${t.key === shownKey ? " sel" : ""}`;
-    button.disabled = !t.ready;
+    const lock = lockForTarget(t);
+    button.disabled = !t.ready || Boolean(lock);
     const name = Object.assign(document.createElement("span"), { className: "name", textContent: t.short });
     name.append(Object.assign(document.createElement("small"), {
-      textContent: `${t.kind === "ios" ? "iOS" : "Android"} · ${t.ready ? (t.key === shownKey ? "showing" : "running") : t.note}`,
+      textContent: lock ? `In use by ${lock.project}` : `${t.kind === "ios" ? "iOS" : "Android"} · ${t.ready ? (t.key === shownKey ? "showing" : "running") : t.note}`,
     }));
     button.append(Object.assign(document.createElement("span"), { className: "dot" }), name);
-    if (t.ready) button.onclick = () => {
+    if (t.ready && !lock) button.onclick = () => {
       $("devicesPanel").hidePopover();
       loadTargets(t.key).catch((e) => setStatus(e.message, true));
     };
     wrap.append(button);
+    if (!embedKey && (slotKeys.includes(t.key) || (t.ready && !lock && slotKeys.length < 2))) {
+      const slotAction = document.createElement("button");
+      slotAction.type = "button";
+      slotAction.className = "btn slotAction";
+      if (slotKeys.includes(t.key)) {
+        slotAction.textContent = "Close slot";
+        slotAction.setAttribute("aria-label", `Close slot ${t.short}`);
+        slotAction.onclick = () => closeSlot(t.key);
+      } else {
+        slotAction.textContent = "Show beside";
+        slotAction.setAttribute("aria-label", `Show ${t.short} beside`);
+        slotAction.onclick = () => showBeside(t, targets);
+      }
+      wrap.append(slotAction);
+    }
     // Only emulators and Simulators can be stopped; physical phones never show this.
     const stopRequest = t.kind === "ios" ? ["/sims/shutdown", { udid: t.id }]
       : /^emulator-\d+$/.test(t.id) ? ["/avds/stop", { serial: t.id }] : null;
@@ -371,15 +581,100 @@ function renderRunning(targets, shownKey) {
   }));
 }
 
+function embedBadge(target) {
+  if (target.kind === "ios") return target.id.slice(0, 6);
+  if (target.short === target.id) return "";
+  const emu = /^emulator-(\d+)$/.exec(target.id);
+  if (emu) return emu[1];
+  const wifi = /^\d+\.\d+\.\d+\.(\d+:\d+)$/.exec(target.id);
+  if (wifi) return `.${wifi[1]}`;
+  return target.id;
+}
+
+function setEmbedCaption(name, id, title) {
+  $("embedName").textContent = name;
+  $("embedId").textContent = id;
+  $("embedId").hidden = !id;
+  $("embedCaption").title = title;
+}
+
+function setSlotSelected(selected) {
+  const marker = $("embedSelected");
+  if (!marker) return;
+  marker.hidden = !selected;
+  $("embedCaption").setAttribute("aria-label", `${$("embedName").textContent}${selected ? ", selected device" : ""}`);
+}
+
+let loadSeq = 0;
 async function loadTargets(preferKey) {
-  const [devices, sims] = await Promise.all([fetch("/devices").then((r) => r.json()), fetch("/sims").then((r) => r.json())]);
-  const targets = toTargets(devices, sims);
-  const ready = targets.filter((t) => t.ready);
-  const pick = ready.find((t) => t.key === preferKey) ?? ready.find((t) => t.key === current?.key) ?? ready[0];
+  const seq = ++loadSeq;
+  if (embedKey) {
+    const [devices, sims] = await Promise.all([
+      embedKey.startsWith("android:") ? fetch("/devices").then((r) => r.json()) : [],
+      embedKey.startsWith("ios:") ? fetch("/sims").then((r) => r.json()) : [],
+    ]);
+    if (seq !== loadSeq) return;
+    const target = toTargets(devices, sims).find((t) => t.key === embedKey || (t.aliases ?? []).includes(embedKey.slice(embedKey.indexOf(":") + 1)));
+    if (!target) {
+      stop();
+      setEmbedCaption(embedKey.replace(/^(?:android|ios):/, ""), "", embedKey);
+      setStatus(`Device ${embedKey} is not connected.`, true);
+      return;
+    }
+    const lock = lockForTarget(target);
+    if (lock) {
+      stop();
+      setEmbedCaption(target.short ?? target.label, embedBadge(target), target.label);
+      setStatus(`In use by ${lock.project}`, true);
+      showInUse([{ name: target.short ?? target.label, label: target.label, lock }]);
+      return;
+    }
+    if (!target.ready) {
+      stop();
+      setEmbedCaption(target.short ?? target.label, embedBadge(target), target.label);
+      setStatus(`${target.label} · ${target.note}`, target.note !== "booting");
+      return;
+    }
+    if (target.key !== current?.key || !worker) start(target);
+    return;
+  }
+  if (slotKeys.length === 2) {
+    const targets = await fetchTargets();
+    if (seq !== loadSeq || slotKeys.length !== 2) return;
+    const focusKey = preferKey && slotKeys.includes(preferKey) && !lockForTarget(targetForKey(preferKey)) ? preferKey : null;
+    const reloadKeys = focusKey ? [focusKey] : slotKeys;
+    for (const frame of stage.querySelectorAll("iframe")) {
+      const frameKey = new URL(frame.src).searchParams.get("embed");
+      if (reloadKeys.includes(frameKey)) reloadSlot(frame);
+    }
+    refreshSlots?.();
+    if (focusKey) selectSlot?.(focusKey);
+    renderRunning(targets, selectedSlotKey);
+    return;
+  }
+  const targets = await fetchTargets();
+  if (seq !== loadSeq || slotKeys.length === 2) return;
+  const ready = targets.filter((t) => t.ready && !lockForTarget(t));
+  const pick = ready.find((t) => t.key === preferKey)
+    ?? ready.find((t) => isMine(t) && !dismissedSlots.has(t.key))
+    ?? ready.find(isMine)
+    ?? ready.find((t) => t.key === current?.key)
+    ?? ready[0];
   renderRunning(targets, pick?.key);
   if (!ready.length) {
     stop();
-    setStatus("No device running. Start one from the device menu, connect a phone over Wi-Fi there, or plug in a phone and refresh.");
+    const locked = targets.filter((t) => t.ready && lockForTarget(t));
+    if (locked.length) {
+      const lock = lockForTarget(locked[0]);
+      setStatus(locked.length === 1 ? `In use by ${lock.project}` : `${locked.length} devices are in use by other projects`, true);
+      $("switchName").textContent = locked.length === 1 ? locked[0].short : `${locked.length} devices`;
+      $("switchKind").textContent = "in use";
+      $("switchKind").hidden = false;
+      $("deviceSwitch").title = locked.length === 1 ? `In use by ${lock.project} · ${locked[0].label}` : "Devices in use by other projects";
+      showInUse(locked.map((t) => ({ name: t.short, label: t.label, lock: lockForTarget(t) })));
+    } else {
+      setStatus("No device running. Start one from the device menu, connect a phone over Wi-Fi there, or plug in a phone and refresh.");
+    }
     if (!$("devicesPanel").matches(":popover-open")) $("devicesPanel").showPopover();
     return;
   }
@@ -401,6 +696,7 @@ function stop() {
   canvas = null;
   video = null;
   delete document.body.dataset.platform;
+  document.body.classList.remove("typing");
   stage.replaceChildren();
   $("hud").textContent = "";
   $("switchName").textContent = "No device";
@@ -420,6 +716,7 @@ function start(target, opts = {}) {
   $("switchKind").textContent = target.kind === "ios" ? "iOS" : "Android";
   $("switchKind").hidden = false;
   $("deviceSwitch").title = `Switch or start a device · ${target.label}`;
+  if (embedKey) setEmbedCaption(target.short ?? target.label, embedBadge(target), target.label);
   setStatus(`Connecting to ${target.label}…`);
   // A canvas can only be transferred once, so every stream gets a fresh one.
   canvas = document.createElement("canvas");
@@ -428,6 +725,10 @@ function start(target, opts = {}) {
   device.append(Object.assign(document.createElement("div"), { className: "bezel" }), canvas);
   canvas.setAttribute("aria-label", "Device screen. Click to interact, then type to send keys. Option+drag pinches.");
   stage.append(device);
+  if (document.activeElement === $("ime")) {
+    device.classList.add("typing");
+    document.body.classList.add("typing");
+  }
   attachInput(canvas);
   const offscreen = canvas.transferControlToOffscreen();
   // Android: ask for no more pixels than the pane can show. iOS sends its native size.
@@ -445,10 +746,12 @@ function start(target, opts = {}) {
       const sideways = data.orientation === "landscape_left" || data.orientation === "landscape_right";
       video = sideways ? { width: data.height, height: data.width, orientation: data.orientation } : { width: data.width, height: data.height, orientation: data.orientation };
       layoutDevice();
-      setStatus(`${data.deviceName} · ${video.width}×${video.height}`);
+      setStatus(embedKey ? "" : `${data.deviceName} · ${video.width}×${video.height}`);
     } else if (data.type === "stats") {
-      const l = data.latencyMs;
-      $("hud").textContent = `${data.fps} fps · ${l.p50 ?? "–"}/${l.p95 ?? "–"} ms · ${Math.round(data.kbps / 1000 * 10) / 10} Mbps${data.dropped ? ` · drop ${data.dropped}` : ""}`;
+      if (!embedKey) {
+        const l = data.latencyMs;
+        $("hud").textContent = `${data.fps} fps · ${l.p50 ?? "–"}/${l.p95 ?? "–"} ms · ${Math.round(data.kbps / 1000 * 10) / 10} Mbps${data.dropped ? ` · drop ${data.dropped}` : ""}`;
+      }
     } else if (data.type === "decoder-unsupported") {
       // This engine can't decode H.264: reconnect with a stream that needs no decoder.
       if (target.kind === "ios" && streamOpts.video !== "mjpeg") {
@@ -476,8 +779,8 @@ function start(target, opts = {}) {
       // The device may have stopped: no live dot without a stream, and the device menu forgets a
       // device that is gone (without reconnecting on its own).
       $("switchDot").hidden = true;
-      setStatus("Stream closed. Reconnect from the device menu.", true);
-      forgetGoneDevice(target.key).catch(() => {});
+      setStatus(embedKey ? "Stream closed." : "Stream closed. Reconnect from the device menu.", true);
+      if (!embedKey) forgetGoneDevice(target.key).catch(() => {});
     }
   };
   const streamUrl = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/video?${query}&key=${window.MOBILE_PANE_KEY}`;
@@ -510,7 +813,7 @@ async function postJson(path, body) {
   return data;
 }
 
-function row(title, stateText, isError, buttonText, onClick) {
+function row(title, stateText, isError, buttonText, onClick, disabled = false) {
   const el = document.createElement("div");
   el.className = "row";
   const name = document.createElement("div");
@@ -522,7 +825,8 @@ function row(title, stateText, isError, buttonText, onClick) {
   name.append(state);
   const button = document.createElement("button");
   button.textContent = buttonText;
-  button.onclick = async () => {
+  button.disabled = disabled;
+  if (!disabled) button.onclick = async () => {
     button.disabled = true;
     try {
       await onClick();
@@ -552,30 +856,42 @@ function renderPanel(avds, sims) {
   if (!avds.length) items.push(note("No Android emulator. Create one in Android Studio › Device Manager."));
   for (const a of avds) {
     if (a.state === "running") continue; // running ones stop from their Running row
-    items.push(row(a.name.replaceAll("_", " "), stateLabel(a), !!a.error, a.state === "stopped" ? "Start" : "Stop", () =>
+    const lock = lockForId(a.serial);
+    items.push(row(a.name.replaceAll("_", " "), lock ? `In use by ${lock.project}` : stateLabel(a), !!a.error, a.state === "stopped" ? "Start" : "Stop", () =>
       a.state === "stopped"
         ? ((waitingFor = `avd:${a.name}`), postJson("/avds/start", { name: a.name }))
         : stopTarget(`android:${a.serial}`, () => postJson("/avds/stop", { serial: a.serial })),
-    ));
+    Boolean(lock)));
   }
   if (!sims.length) items.push(note("No iOS Simulator (needs macOS with Xcode)."));
   for (const s of sims) {
     if (s.state === "running") continue; // running ones stop from their Running row
-    items.push(row(`${s.name} · ${s.runtime}`, stateLabel(s), !!s.error, s.state === "stopped" ? "Start" : "Stop", () =>
+    const lock = lockForId(s.udid);
+    items.push(row(`${s.name} · ${s.runtime}`, lock ? `In use by ${lock.project}` : stateLabel(s), !!s.error, s.state === "stopped" ? "Start" : "Stop", () =>
       s.state === "stopped"
         ? ((waitingFor = `ios:${s.udid}`), postJson("/sims/boot", { udid: s.udid }))
         : stopTarget(`ios:${s.udid}`, () => postJson("/sims/shutdown", { udid: s.udid })),
-    ));
+    Boolean(lock)));
   }
   $("emuList").replaceChildren(...items);
 }
 
 async function refreshPanel() {
   clearTimeout(panelTimer);
-  const [avds, sims, wifi, devices] = await Promise.all(["/avds", "/sims", "/wifi", "/devices"].map((p) => fetch(p).then((r) => r.json())));
+  const [avds, sims, wifi, devices, run] = await Promise.all([
+    ...["/avds", "/sims", "/wifi", "/devices"].map((p) => fetch(p).then((r) => r.json())),
+    fetch("/run/state?since=999999999").then((r) => (r.ok ? r.json() : null)).catch(() => null),
+  ]);
+  adbDisrupts = {
+    devices: devices.filter((d) => d.state === "device").length,
+    running: ACTIVE_RUN_PHASES.has(run?.job?.phase),
+  };
+  renderAdbRow();
   renderPanel(avds, sims);
   await renderWifi(wifi);
-  renderRunning(toTargets(devices, sims), current?.key);
+  const targets = toTargets(devices, sims);
+  targetsByKey = indexTargets(targets);
+  renderRunning(targets, slotKeys.length === 2 ? selectedSlotKey : current?.key);
   let readyKey = null;
   if (waitingFor?.startsWith("avd:")) {
     const a = avds.find((x) => `avd:${x.name}` === waitingFor && x.state === "running");
@@ -596,6 +912,80 @@ async function refreshPanel() {
 
 // ---- Android phones over Wi-Fi (wireless debugging; see wifi.mjs) -----------------
 
+const ACTIVE_RUN_PHASES = new Set(["building", "launching", "running", "stopping"]);
+let adbBusy = false;
+let adbConfirm = false;
+let adbDisrupts = { devices: 0, running: false };
+let adbMessage = null;
+
+function renderAdbRow() {
+  const btn = $("restartAdb");
+  const cancel = $("restartAdbCancel");
+  const note = $("adbNote");
+  const needsConfirm = adbDisrupts.devices > 0 || adbDisrupts.running || (current?.kind === "android" && !!worker);
+  if (!needsConfirm) adbConfirm = false;
+  btn.disabled = adbBusy;
+  btn.classList.toggle("danger", adbConfirm && !adbBusy);
+  btn.textContent = adbBusy ? "Restarting…" : adbConfirm ? "Confirm restart" : "Restart adb";
+  cancel.hidden = !adbConfirm || adbBusy;
+  if (adbBusy) {
+    note.className = "adbNote";
+    note.textContent = "Restarting local adb server…";
+  } else if (adbConfirm) {
+    note.className = "adbNote error";
+    note.textContent = adbDisrupts.running
+      ? "A Run job is active. Restarting drops all Android connections."
+      : `Briefly disconnects ${adbDisrupts.devices || 1} connected Android ${(adbDisrupts.devices || 1) === 1 ? "device" : "devices"}.`;
+  } else if (adbMessage) {
+    note.className = adbMessage.error ? "adbNote error" : "adbNote";
+    note.textContent = adbMessage.text;
+  } else {
+    note.className = "adbNote";
+    note.textContent = adbDisrupts.running
+      ? "Run is active · disconnects Android devices"
+      : needsConfirm
+        ? "Briefly disconnects Android devices"
+        : "Fixes missing Android devices";
+  }
+}
+
+async function restartAdbServer() {
+  if (adbBusy) return;
+  adbBusy = true;
+  adbConfirm = false;
+  adbMessage = null;
+  renderAdbRow();
+  try {
+    await postJson("/wifi/restart-adb", {});
+    wifiError(null);
+    await loadTargets();
+    await refreshPanel();
+    adbMessage = { text: "adb restarted.", error: false };
+  } catch (e) {
+    adbMessage = { text: e.message, error: true };
+    setStatus(e.message, true);
+    throw e;
+  } finally {
+    adbBusy = false;
+    renderAdbRow();
+  }
+}
+
+$("restartAdb").onclick = () => {
+  const needsConfirm = adbDisrupts.devices > 0 || adbDisrupts.running || (current?.kind === "android" && !!worker);
+  if (needsConfirm && !adbConfirm) {
+    adbConfirm = true;
+    adbMessage = null;
+    renderAdbRow();
+    return;
+  }
+  restartAdbServer().catch(() => {});
+};
+$("restartAdbCancel").onclick = () => {
+  adbConfirm = false;
+  renderAdbRow();
+};
+
 async function showPhone(serial) {
   $("devicesPanel").hidePopover();
   await loadTargets(`android:${serial}`);
@@ -610,9 +1000,7 @@ function hintText(el, message) {
     b.disabled = true;
     b.textContent = "Restarting…";
     try {
-      await postJson("/wifi/restart-adb", {});
-      wifiError(null);
-      await refreshPanel();
+      await restartAdbServer();
     } catch (e) {
       wifiError(e.message);
     }
@@ -628,21 +1016,25 @@ function wifiError(message) {
 let shownQr = null, shownPairing = null;
 async function renderWifi({ phones, pairing, qr }) {
   const note = (t) => Object.assign(document.createElement("p"), { textContent: t });
-  const rows = phones.map((p) => row(
-    p.model ?? p.name,
-    `${p.serial ? "Connected" : p.paired ? "Paired" : "Not paired with this computer yet"} · ${p.address}`,
-    false,
-    p.serial ? "Show" : "Connect",
-    async () => {
-      wifiError(null);
-      try {
-        await showPhone(p.serial ?? (await postJson("/wifi/connect", { name: p.name })).serial);
-      } catch (e) {
-        wifiError(e.message);
-        throw e;
-      }
-    },
-  ));
+  const rows = phones.map((p) => {
+    const lock = lockForId(p.serial);
+    return row(
+      p.model ?? p.name,
+      lock ? `In use by ${lock.project}` : `${p.serial ? "Connected" : p.paired ? "Paired" : "Not paired with this computer yet"} · ${p.address}`,
+      false,
+      p.serial ? "Show" : "Connect",
+      async () => {
+        wifiError(null);
+        try {
+          await showPhone(p.serial ?? (await postJson("/wifi/connect", { name: p.name })).serial);
+        } catch (e) {
+          wifiError(e.message);
+          throw e;
+        }
+      },
+      Boolean(lock),
+    );
+  });
   const macHint = /Mac/.test(navigator.platform) ? " Still nothing? Turn on Ghostex in System Settings › Privacy & Security › Local Network." : "";
   if (!phones.length) rows.push(note(`No phone found. Turn on Wireless debugging on the phone, on the same Wi-Fi as this computer.${macHint}`));
   $("wifiList").replaceChildren(...rows);
@@ -715,14 +1107,23 @@ $("codeForm").onsubmit = async (e) => {
   }
 };
 
-$("devicesPanel").addEventListener("toggle", (e) => e.newState === "open" && refreshPanel().catch((err) => setStatus(err.message, true)));
+$("devicesPanel").addEventListener("toggle", (e) => {
+  if (e.newState === "open") {
+    adbConfirm = false;
+    adbMessage = null;
+    renderAdbRow();
+    refreshPanel().catch((err) => setStatus(err.message, true));
+  } else {
+    adbConfirm = false;
+  }
+});
 // "Add a phone over Wi-Fi…" unfolds the pairing block (QR, code, restart adb, phone list).
 $("wifiToggle").onclick = () => {
   $("wifiBlock").hidden = !$("wifiBlock").hidden;
   $("wifiToggle").setAttribute("aria-expanded", String(!$("wifiBlock").hidden));
 };
 // Stored by the server (the agent CLI reads it too), not in localStorage.
-fetch("/settings").then((r) => r.json()).then((s) => ($("shutdownIdle").checked = s.shutdownIdle), () => {});
+if (!embedKey) fetch("/settings").then((r) => r.json()).then((s) => ($("shutdownIdle").checked = s.shutdownIdle), () => {});
 $("shutdownIdle").onchange = (e) => postJson("/settings", { shutdownIdle: e.target.checked }).catch((err) => { e.target.checked = !e.target.checked; setStatus(err.message, true); });
 
 // ---- input -------------------------------------------------------------------
@@ -759,6 +1160,11 @@ $("frame").onclick = () => {
   layoutDevice();
   $("moreMenu").hidePopover();
 };
+window.addEventListener("storage", (e) => {
+  if (e.key !== "mobile-pane.frame" && e.key !== null) return;
+  frameOn = e.newValue !== "off";
+  layoutDevice();
+});
 layoutDevice(); // show the stored frame setting before the first stream
 
 /** Pointer position → video-frame pixels (the canvas is exactly the screen; the letterbox math is kept for safety). */
@@ -920,8 +1326,14 @@ function attachInput(el) {
     else if (/[^\x20-\x7e]/.test(value)) send(setClipboard(value, true));
     else send(text(value));
   };
-  ime.addEventListener("focus", () => canvas?.parentElement?.classList.add("typing"));
-  ime.addEventListener("blur", () => canvas?.parentElement?.classList.remove("typing"));
+  ime.addEventListener("focus", () => {
+    canvas?.parentElement?.classList.add("typing");
+    document.body.classList.add("typing");
+  });
+  ime.addEventListener("blur", () => {
+    canvas?.parentElement?.classList.remove("typing");
+    document.body.classList.remove("typing");
+  });
   // Clicking anywhere in the pane that is not one of its own text fields keeps the device the keyboard
   // target, so keys work after a click on the header, the stage or a button, not only on the screen.
   document.addEventListener("pointerdown", (e) => {
@@ -1038,8 +1450,171 @@ document.querySelectorAll("[data-action]").forEach((b) => (b.onclick = () => ACT
 $("refresh").onclick = () => loadTargets().catch((e) => setStatus(e.message, true));
 // Hidden pane: stop decoding but keep the connection; on return ask for a keyframe.
 document.addEventListener("visibilitychange", () => worker?.postMessage({ type: document.hidden ? "pause" : "resume" }));
-initRun({ getTarget: () => current });
-loadTargets().catch((e) => setStatus(e.message, true));
+if (embedKey) {
+  $("embedCaption").hidden = false;
+  setEmbedCaption(embedKey.replace(/^(?:android|ios):/, ""), "", embedKey);
+  window.addEventListener("message", ({ data, origin, source }) => {
+    if (origin !== location.origin || source !== parent) return;
+    if (data?.type === "mobile-pane-slot-selected" && data.key === embedKey) setSlotSelected(true);
+    if (data?.type === "mobile-pane-slot-selected" && data.key !== embedKey) setSlotSelected(false);
+  });
+  document.addEventListener("focusin", () => parent.postMessage({ type: "mobile-pane-slot-focus", key: embedKey }, location.origin));
+  document.addEventListener("pointerdown", () => parent.postMessage({ type: "mobile-pane-slot-focus", key: embedKey }, location.origin));
+  setStatus("Connecting…");
+} else {
+  if (slotKeys.length === 2) mountSlots(slotKeys);
+  initRun({ getTarget: runTarget, getPanePath: () => projectPath });
+}
+if (!slotKeys.length) loadTargets().catch((e) => setStatus(e.message, true));
+initLocks().catch(() => {});
+
+function mountSlots(keys, remember = false) {
+  slotKeys = keys;
+  $("switchName").textContent = "2 devices";
+  $("switchDot").hidden = true;
+  $("switchKind").hidden = true;
+  $("deviceSwitch").title = "Switch or close a device slot";
+  setStatus("");
+  $("hud").textContent = "";
+  if (remember) {
+    try { localStorage.setItem("mobile-pane.slots", JSON.stringify(keys)); } catch {}
+  }
+  document.documentElement.classList.add("slots");
+  stage.replaceChildren();
+  const unlockedSlot = () => slotKeys.find((key) => !lockForTarget(targetForKey(key)));
+  selectedSlotKey = unlockedSlot() ?? null;
+  const paintSlotFrames = () => {
+    for (const frame of stage.querySelectorAll("iframe")) {
+      const frameKey = new URL(frame.src).searchParams.get("embed");
+      const lock = lockForTarget(targetForKey(frameKey));
+      const selected = frameKey === selectedSlotKey && !lock;
+      frame.setAttribute("aria-current", String(selected));
+      const id = frameKey.replace(/^(?:android|ios):/, "");
+      frame.title = lock ? `Device ${id}, in use by ${lock.project}` : `Device ${id}${selected ? ", selected" : ""}`;
+      frame.contentWindow?.postMessage({ type: "mobile-pane-slot-selected", key: selected ? frameKey : "" }, location.origin);
+    }
+  };
+  selectSlot = (key) => {
+    if (!slotKeys.includes(key) || lockForTarget(targetForKey(key))) return;
+    selectedSlotKey = key;
+    paintSlotFrames();
+    window.dispatchEvent(new CustomEvent("mobile-pane-target-change", { detail: { key } }));
+  };
+  refreshSlots = () => {
+    if (slotKeys.length !== 2) return;
+    const free = selectedSlotKey && slotKeys.includes(selectedSlotKey) && !lockForTarget(targetForKey(selectedSlotKey));
+    if (!free) {
+      const next = unlockedSlot() ?? null;
+      if (next !== selectedSlotKey) {
+        selectedSlotKey = next;
+        paintSlotFrames();
+        window.dispatchEvent(new CustomEvent("mobile-pane-target-change", { detail: { key: next } }));
+        return;
+      }
+    }
+    paintSlotFrames();
+  };
+  if (!slotsMessageBound) {
+    slotsMessageBound = true;
+    window.addEventListener("message", ({ data, source, origin }) => {
+      if (origin === location.origin && data?.type === "mobile-pane-slot-focus" && slotKeys.includes(data.key)
+        && [...stage.querySelectorAll("iframe")].some((frame) => frame.contentWindow === source)) selectSlot?.(data.key);
+    });
+  }
+  for (const key of slotKeys) {
+    const frame = document.createElement("iframe");
+    const params = new URLSearchParams({ embed: key });
+    frame.title = `Device ${key.replace(/^(?:android|ios):/, "")}`;
+    frame.src = `/?${params}`;
+    frame.addEventListener("focus", () => selectSlot?.(key));
+    frame.addEventListener("load", () => selectSlot?.(selectedSlotKey));
+    stage.append(frame);
+  }
+  if (selectedSlotKey) selectSlot(selectedSlotKey);
+  else paintSlotFrames();
+}
+
+function reloadSlot(frame) {
+  try { frame.contentWindow.location.reload(); } catch { frame.src = frame.src; }
+}
+
+function leaveSlots() {
+  slotKeys = [];
+  selectedSlotKey = null;
+  selectSlot = null;
+  refreshSlots = null;
+  document.documentElement.classList.remove("slots");
+  stage.replaceChildren();
+  runningSig = "";
+}
+
+function showBeside(target, targets) {
+  if (lockForTarget(target)) return;
+  const primary = current?.key && current.key !== target.key
+    ? current.key
+    : targets.find((item) => item.ready && item.key !== target.key && !lockForTarget(item))?.key;
+  if (!primary || !targets.some((item) => item.key === primary && item.ready && !lockForTarget(item))) return;
+  targetsByKey = new Map(targets.map((item) => [item.key, item]));
+  for (const key of [primary, target.key]) dismissedSlots.delete(key);
+  saveDismissedSlots();
+  stop();
+  mountSlots([primary, target.key], true);
+  renderRunning(targets, primary);
+}
+
+function closeSlot(key) {
+  if (!slotKeys.includes(key)) return;
+  const keep = slotKeys.find((item) => item !== key);
+  dismissedSlots.add(key);
+  saveDismissedSlots();
+  leaveSlots();
+  try { localStorage.removeItem("mobile-pane.slots"); } catch {}
+  loadTargets(keep).catch((e) => setStatus(e.message, true));
+}
+
+async function reconcileLocks() {
+  if (embedKey) {
+    await loadTargets();
+    return;
+  }
+  if (slotKeys.length === 2) {
+    const targets = await fetchTargets();
+    refreshSlots?.();
+    renderRunning(targets, selectedSlotKey);
+    return;
+  }
+  await showLockedDevices();
+  if (slotKeys.length === 2) return;
+  await loadTargets();
+}
+
+async function showLockedDevices() {
+  if (embedKey || slotKeys.length) return;
+  const targets = await fetchTargets();
+  const owned = mineTargets(targets);
+  const mineKeys = new Set(owned.map((target) => target.key));
+  let pruned = false;
+  for (const key of [...dismissedSlots]) {
+    if (!mineKeys.has(key)) {
+      dismissedSlots.delete(key);
+      pruned = true;
+    }
+  }
+  if (pruned) saveDismissedSlots();
+  const openOwned = owned.filter((target) => !dismissedSlots.has(target.key));
+  if (openOwned.length >= 2) {
+    stop();
+    mountSlots(openOwned.slice(0, 2).map((target) => target.key));
+    return;
+  }
+  let remembered = [];
+  try { remembered = JSON.parse(localStorage.getItem("mobile-pane.slots") || "[]"); } catch {}
+  if (remembered.length === 2 && remembered.every((key) => targets.some((target) => target.key === key && target.ready))) {
+    stop();
+    mountSlots(remembered);
+  }
+}
+
 </script>
 </body>
 </html>

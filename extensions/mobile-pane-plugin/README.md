@@ -5,7 +5,8 @@ Simulators: live screen in a device frame, touch, keyboard and input methods, cl
 ways, start and stop emulators and simulators, a latency bench, and a CLI plus skill so coding
 agents can look at the screen and drive it.
 
-Pick a device in the toolbar, or start one from **Devices**. The HUD shows fps, server → paint
+Pick a device in the toolbar, or start one from **Devices**. Two devices can be shown side by
+side (see [Two devices and taking turns](#two-devices-and-taking-turns)). The HUD shows fps, server → paint
 latency (p50/p95) and bitrate. Android phones and emulators stream through scrcpy-server (H.264);
 emulators started from **Devices** stream raw frames over the emulator's gRPC (smoother, about
 60 fps); iOS Simulators stream through serve-sim.
@@ -23,10 +24,38 @@ emulators started from **Devices** stream raw frames over the emulator's gRPC (s
 | Home / Recents / Rotate | ○ / ▢ / ⟳ (iOS Home is a swipe up from the bottom edge, so it also leaves the App Switcher; Rotate on a phone with auto-rotate on locks the next orientation and turns auto-rotate off) |
 | Device frame | **Frame** toggles our bezel. Streams never include an emulator skin or Simulator.app bezel (emulators run without a window and only the screen is captured), so every device gets the same style of frame: iPhone, iPad or Android. |
 | Measure latency | **Bench** (in ⋯): opens a test page on the device (Chrome on Android, Safari on iOS) and taps it 20 times; the status line shows input → screen p50/p95. The page comes from a separate one-page listener that the phone reaches through `adb reverse`; both are removed when the bench ends (or after two minutes). On a fresh emulator, dismiss Chrome's first-run screens once. |
-| Connect a phone over Wi-Fi | **Devices** › Android phones over Wi-Fi, with Wireless debugging on in the phone's Developer options and both on the same Wi-Fi. **Pair with QR** shows the QR to scan from *Pair device with QR code*; **Pair with code** takes the 6-digit code of a phone showing *Pair device with pairing code* (or its IP address & port typed by hand). Paired phones get **Connect**; one connected from here reconnects by itself when it drops while it is still on the network. If pairing or connecting says *No route to host* on a Mac, turn on System Settings › Privacy & Security › Local Network for Ghostex and for Android Studio: adb runs with the permission of whichever app started it. |
+| Connect a phone over Wi-Fi | **Devices** › Android phones over Wi-Fi, with Wireless debugging on in the phone's Developer options and both on the same Wi-Fi. **Pair with QR** shows the QR to scan from *Pair device with QR code*; **Pair with code** takes the 6-digit code of a phone showing *Pair device with pairing code* (or its IP address & port typed by hand). Paired phones get **Connect**; one connected from here reconnects by itself when it drops while it is still on the network. **Restart adb** at the bottom of **Devices** is always there for Android devices that go missing; it asks to confirm when a restart would disconnect a device or an active Run. If pairing or connecting says *No route to host* on a Mac, turn on System Settings › Privacy & Security › Local Network for Ghostex and for Android Studio: adb runs with the permission of whichever app started it. |
 | Start / stop an emulator or simulator | **Devices** in the toolbar. Emulators run without a window (`-no-window`) and keep running after the view closes; stop them from the same list. Their output goes to `$GHOSTEX_EXTENSION_DATA_DIR/emulator-<avd>.log`. |
 | Shut down emulators when a project is done | Off by default; a switch in **Devices**. When on, an emulator or Simulator that **Devices** started here is shut down after an agent's `release`, when a Run ends, or when its device lock goes stale (3 minutes without an agent action), unless another project waits for it or someone used it in the pane in the last 3 minutes (a pane showing it counts as use). Devices you started yourself and real phones are never shut down. |
-| Run a project | **Run** in the toolbar › pick project folder › flavor or `.vscode/launch.json` preset › **Run**. Hot reload / restart for Flutter debug, **Stop**, automatic Java / fvm resolution, and installing missing pinned Flutter SDKs. Each project has its own Run: running one project never stops another project's. |
+| Run a project | **Run** in the toolbar › pick project folder › flavor or `.vscode/launch.json` preset › **Run**. Hot reload / restart for Flutter debug, **Stop**, automatic Java / fvm resolution, and installing missing pinned Flutter SDKs. Each project has its own Run, and a project keeps one job per device: running one project or device never stops another's. Android phones and emulators only; Run cannot target an iOS Simulator yet. |
+
+## Two devices and taking turns
+
+A project is a git repository (all its worktrees count as one; outside git, the folder).
+Agent actions that change a device (`tap`, `swipe`, `type`, `key`, `install`, `launch`) and the
+Run panel lock it for their project:
+
+- A project can hold up to two devices. A third is refused.
+- Different projects can use different devices at the same time, including emulators and
+  Simulators. The same device is exclusive to one project. A phone over USB and Wi-Fi, or listed
+  both by IP address and by its mDNS name, counts as one device and is shown once.
+- A busy device makes an agent wait 60 seconds (`"wait"` raises it, up to 600) and Run up to
+  10 minutes.
+- A lock ends with the agent's `release`, when a Run ends, or after 3 minutes without an action.
+  An app still running from the Run panel keeps it.
+- Manual taps in the view take no lock, and `adb` or `flutter run` outside the plugin ignore it.
+
+In the view:
+
+- When your project holds two devices, both appear side by side, each with its own buttons. Or
+  choose **Show beside** on a second device in the device menu; **Close slot** closes
+  one, and the pair is remembered. While the project holds both, the view goes back to two.
+- A device another project holds stays in the list, marked **In use by <project>**, and cannot
+  be picked.
+- With two devices showing, the Run panel, the ⋯ menu and the status strip are hidden. Close a
+  slot to get them back.
+- The Run panel keeps one job, log, **Stop** and hot reload per device: start a run on one
+  device, switch to the other and start another.
 
 ## For coding agents
 
@@ -45,13 +74,14 @@ the user gets Ghostex's usual Open prompt unless they let agents open pages with
 
 ## Files
 
-- `src/server.mjs`: HTTP + WebSocket server (`/devices`, `/video`, `/run/*`, `/stats`, the Bench listener).
+- `src/server.mjs`: HTTP + WebSocket server (`/devices`, `/locks`, `/video`, `/run/*`, `/stats`, the Bench listener).
 - `src/android.mjs`: adb discovery and the scrcpy-server v5.0.1 session.
   `node src/android.mjs [serial]` is a smoke check against a running device.
 - `src/wifi.mjs`: wireless debugging: mDNS discovery (macOS `dns-sd` plus `adb mdns`), QR and code pairing, connect and reconnect.
 - `src/public/qr.js`: minimal QR encoder for the pairing QR. `node scripts/check-qr.mjs` decodes its output with macOS CoreImage.
 - `src/ws.mjs`: minimal WebSocket server.
 - `src/public/index.html`, `src/public/viewer-worker.js`: the viewer; `src/public/touchtest.html`: the Bench page.
+- `src/device-lock.mjs`: the per-device locks and turn rules (`node scripts/lock-check.mjs`).
 - `src/agent-actions.mjs`, `src/agent-cli.mjs`: the agent actions and their CLI; `skill/SKILL.md`: the agent skill.
 - `src/emulator-grpc.mjs`: emulator gRPC video (discovery file, minimal protobuf over `node:http2`).
 - `src/ios.mjs`: simctl list/boot/shutdown, the serve-sim helper, avcC → Annex-B relay.
